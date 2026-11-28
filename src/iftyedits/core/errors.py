@@ -114,6 +114,10 @@ class SourceDownloadError(IftyEditsError):
     """A video could not be fetched from a URL. The message says why and what to do."""
 
 
+class ThumbnailError(IftyEditsError):
+    """A thumbnail could not be made or used."""
+
+
 class LlmError(IftyEditsError):
     """The configured language model could not produce a usable answer."""
 

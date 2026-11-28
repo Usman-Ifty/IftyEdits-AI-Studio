@@ -36,6 +36,16 @@ Safety rules enforced in code (`core/youtube.py`, `services/youtube_upload.py`) 
 - A studio-side daily limit (`IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`, default 5, 0 = off) protects quota.
 - Quota, rate-limit, auth, no-channel and network errors are classified and shown in plain language.
 
+## Thumbnails (added 2026-11-29)
+
+A thumbnail chosen on the Upload page is shown with the upload details and its SHA-256 is part of
+the approval. After the video is uploaded and recorded as successful, the worker checks
+`videos.list` (`processingDetails`) every 15 s, at most 20 times, then calls `thumbnails.set` once
+(<https://developers.google.com/youtube/v3/docs/thumbnails/set>; the `youtube.upload` scope covers
+it, so no new sign-in is needed). A failure is saved as a note on the upload and never fails it.
+Custom thumbnails need a verified account and have a daily limit. Only the one-screen Upload page
+offers them.
+
 ## Setup (once)
 
 1. In Google Cloud Console create a project, enable **YouTube Data API v3**, configure the OAuth
@@ -123,13 +133,15 @@ file cannot send tokens elsewhere.
 ## Data
 
 Migration `0010_youtube.sql` adds `youtube_uploads` (status, the approved details as JSON, fingerprint,
-bytes sent, YouTube video id, error kind and message). Jobs use kind `upload_youtube`.
+bytes sent, YouTube video id, error kind and message). `0013_upload_thumbnail.sql` adds the
+thumbnail result note. Jobs use kind `upload_youtube`.
 
 ## Limitations
 
 - **Not validated against the real YouTube API**: there is no OAuth client file here, so every test uses
   a local stub of Google's token, channel and resumable-upload endpoints. Real-world behaviour
   (consent-screen steps, token expiry for apps in Testing mode, quota numbers) is unconfirmed.
-- Only MP4 exports; no thumbnails upload, no playlists, no scheduling, no editing of uploaded videos.
+- Only MP4 exports; no playlists, no scheduling, no editing of uploaded videos. Thumbnails are sent
+  only with an upload made here; one cannot be changed later from the studio.
 - One channel per sign-in (the first channel returned). Brand-account selection is not implemented.
 - Needs the background worker (`iftyedits ui` starts one) and keeps running until the upload finishes.

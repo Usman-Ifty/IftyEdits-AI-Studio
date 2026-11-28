@@ -143,6 +143,19 @@ code, pre { overflow-wrap: anywhere; white-space: pre-wrap !important; }
   .ie-hero { padding: 14px 16px; }
   .ie-hero h1 { font-size: 1.35rem; }
 }
+/* The editor's live preview stays on screen while the controls scroll. */
+[data-testid="stColumn"]:has(.st-key-live-preview) {
+  position: sticky; top: 3.5rem; align-self: flex-start;
+}
+.st-key-live-shot [data-testid="stImage"] img {
+  max-height: max(240px, calc(100vh - 30rem)); width: auto !important; max-width: 100%;
+  margin: 0 auto; display: block;
+}
+.st-key-live-shot [data-testid="stFullScreenFrame"] > div { width: 100%; }
+@media (max-width: 640px) {
+  /* stacked on a phone: the preview comes first, above the controls */
+  [data-testid="stColumn"]:has(.st-key-live-preview) { position: static; order: -1; }
+}
 @keyframes ie-rise {
   from { transform: translateY(6px); }
   to { transform: none; }

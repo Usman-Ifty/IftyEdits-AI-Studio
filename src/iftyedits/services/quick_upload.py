@@ -21,7 +21,11 @@ from iftyedits.core.metadata import Metadata
 from iftyedits.core.metadata_draft import Draft, draft_upload_text
 from iftyedits.core.rights import Rights
 from iftyedits.services.upload_package import description_with_hashtags
-from iftyedits.services.youtube_upload import YouTubeUploadService, sha256_file
+from iftyedits.services.youtube_upload import (
+    YouTubeUploadService,
+    sha256_file,
+    thumbnail_fields,
+)
 
 STATEMENT = (
     "I watched this whole video and checked its words, title, description, hashtags, search "
@@ -51,6 +55,8 @@ class Choices:
     upload_again: bool = False
     category: str = ""
     """A YouTube category id, or empty to keep the saved one."""
+    thumbnail: str = ""
+    """Name of the thumbnail to set after the upload, or empty for none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +170,13 @@ class QuickUploadService:
         attribution = rights.attribution_text or rt.generate_attribution(rights)
         path = render.output_path
         saved = self.publishing.choices(project_id)[0].get("category", yt.DEFAULT_CATEGORY_ID)
+        thumbnail = thumbnail_fields(self.youtube.settings, project_id, choices.thumbnail)
+        if choices.thumbnail and not thumbnail[0]:
+            problems.append("The chosen thumbnail is gone. Choose another one.")
         details = yt.UploadDetails(
+            thumbnail_name=thumbnail[0],
+            thumbnail_size=thumbnail[1],
+            thumbnail_sha256=thumbnail[2],
             category_id=choices.category or saved,
             project_id=project_id,
             render_id=render.id,
@@ -262,6 +274,7 @@ class QuickUploadService:
         publishing.set_setting(project_id, "visibility", choices.visibility)
         if choices.category:
             publishing.set_setting(project_id, "category", choices.category)
+        publishing.set_thumbnail(project_id, choices.thumbnail)
         publishing.set_rights_ack(project_id, choices.rights_ack)
         for key in rd.USER_CHECKS:
             publishing.set_check(project_id, key, True)

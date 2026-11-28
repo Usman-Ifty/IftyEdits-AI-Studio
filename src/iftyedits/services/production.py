@@ -685,7 +685,7 @@ class ProductionService:
         then the centre) and any other clip shows the whole picture. A failure never stops
         the export.
         """
-        touched = config.crop_position != 0.5 or bool(config.crop_path)
+        touched = config.crop_position != 0.5 or bool(config.crop_path) or bool(config.view_changes)
         if layout == LAYOUT_AUTO and (config.layout != LAYOUT_CROP or touched):
             return
         if layout == LAYOUT_SPLIT and config.layout == LAYOUT_SPLIT:

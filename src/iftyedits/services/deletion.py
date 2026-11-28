@@ -23,6 +23,7 @@ from iftyedits.services.shorts import SHORTS_DIR, source_folder
 from iftyedits.storage.db import transaction
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import ShortProject, ShortRender, ShortRepository
+from iftyedits.storage.thumbnails import thumbnail_folder
 from iftyedits.storage.video_urls import VideoUrlRepository
 from iftyedits.storage.videos import VideoRepository
 
@@ -210,6 +211,7 @@ class DeletionService:
             found.extend((shorts / "thumbs").glob(f"r{render.id}_*"))
             found.append(shorts / "work" / f"render_{render.id}")
         found.extend((shorts / "previews").glob(f"preview_p{project.id}_*"))
+        found.append(thumbnail_folder(self.settings, project.id))
         found.extend((self.settings.exports_dir / "metadata").glob(f"*_p{project.id}_metadata*"))
         return found
 

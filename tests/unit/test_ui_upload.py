@@ -8,13 +8,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 from streamlit.testing.v1 import AppTest
-from streamlit.testing.v1.element_tree import Selectbox
+from streamlit.testing.v1.element_tree import Button, Selectbox
 
 from iftyedits.adapters.youtube import TokenStore
 from iftyedits.config import Settings
 from iftyedits.core import rights as rt
 from iftyedits.core import youtube as yt
+from iftyedits.services.shorts import ShortService
 from iftyedits.storage.db import open_database
 from iftyedits.storage.youtube import YouTubeRepository
 from tests.unit.test_ui_publish import _page, app_env, seeded  # noqa: F401
@@ -125,3 +127,45 @@ def test_a_change_made_in_the_same_click_is_shown_again_first(
     assert _records(settings, seeded) == []
     _approve(app).click().run()  # type: ignore[attr-defined]
     assert _records(settings, seeded) == [yt.APPROVED]
+
+
+@pytest.fixture
+def stills(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stands in for FFmpeg."""
+    picture = settings.derived_dir / "still.png"
+    picture.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1280, 720), "#224466").save(picture)
+    monkeypatch.setattr(ShortService, "still", lambda *_: picture)
+
+
+def _button(app: AppTest, label: str) -> Button:
+    return next(b for b in app.button if b.label == label)
+
+
+def test_the_paid_picture_button_is_off_without_a_key(seeded: int, signed_in: Google) -> None:
+    app = _page("upload.py").run()
+    assert not app.exception
+    assert _button(app, "Draw with Gemini (paid)").disabled
+    assert any("Gemini pictures are off" in c.value for c in app.caption)
+    assert not any(r.label == "Thumbnail to send with the upload" for r in app.radio)
+
+
+def test_a_made_thumbnail_is_shown_and_goes_with_the_approval(
+    seeded: int, signed_in: Google, settings: Settings, stills: None
+) -> None:
+    app = _page("upload.py").run()
+    _answer(app)
+    next(t for t in app.text_input if t.label == "Headline (optional)").set_value("My words")
+    _button(app, "Make free thumbnail").click().run()
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    picked = next(r for r in app.radio if r.label == "Thumbnail to send with the upload")
+    assert str(picked.value).startswith("design-")
+    _approve(app).click().run()  # type: ignore[attr-defined]
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    conn = open_database(settings.db_path)
+    try:
+        details = YouTubeRepository(conn).list_for_project(seeded)[0].details
+    finally:
+        conn.close()
+    assert details["thumbnail_name"] == picked.value and len(details["thumbnail_sha256"]) == 64
+    assert signed_in.count("POST", "/upload") == 0

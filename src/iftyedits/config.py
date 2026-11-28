@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     llm_fallback_models: str = ""
     """Comma-separated models of the same service, asked in order when ``llm_model`` is out of
     its allowance, rate limited or busy."""
+    image_api_key: SecretStr = SecretStr("")
+    """A Gemini key whose project has billing, used only for thumbnail pictures. Empty keeps
+    paid pictures off."""
+    image_model: str = "gemini-nano-banana-2.1"
+    image_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    image_timeout_s: float = Field(default=180.0, gt=0, le=600)
     llm_timeout_s: float = Field(default=180.0, gt=0, le=3600)
     llm_max_transcript_chars: int = Field(default=12000, ge=500, le=200000)
     # Phase 6.10: Claude (Anthropic Messages API) and provider choice. The key is read from the

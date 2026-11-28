@@ -88,6 +88,8 @@ def migrate(conn: sqlite3.Connection) -> int:
         except sqlite3.Error as exc:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
-            raise RuntimeError(f"Migration {name} failed: {exc}") from exc
+            # the app and the worker open the database together: the other one may have won
+            if schema_version(conn) < number:
+                raise RuntimeError(f"Migration {name} failed: {exc}") from exc
         current = number
     return current

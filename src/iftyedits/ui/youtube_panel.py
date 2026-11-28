@@ -17,6 +17,7 @@ from iftyedits.core import youtube as yt
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.youtube_upload import YouTubeUploadService, build_youtube_service
 from iftyedits.storage.db import open_database
+from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.storage.youtube import UploadRecord
 from iftyedits.ui import notify, theme
 from iftyedits.ui.formatting import human_size, utc_short
@@ -253,6 +254,11 @@ def _draft(settings: Settings, service: YouTubeUploadService, record: UploadReco
     d = record.details
     st.markdown("#### Check every detail, then approve")
     st.markdown(theme.pill(record.label, _TONES[record.status]), unsafe_allow_html=True)
+    name = str(d.get("thumbnail_name", ""))
+    picture = thumbnail_path(settings, record.project_id, name) if name else None
+    if picture is not None:
+        st.caption("Thumbnail to be set after the upload")
+        st.image(str(picture), width=180)
     st.table(
         {
             "Destination channel": f"{d['channel_title']} ({d['channel_id']})",
@@ -330,6 +336,11 @@ def _outcome(settings: Settings, record: UploadRecord) -> None:
             f"Uploaded as {record.details.get('visibility')}. It is NOT public. "
             f"[Open in YouTube Studio]({record.studio_url}) to check and publish it."
         )
+    if record.thumbnail_note:
+        if record.thumbnail_note.startswith("Thumbnail not"):
+            st.warning(record.thumbnail_note)
+        else:
+            st.caption(record.thumbnail_note)
     if cancelled:
         st.info(record.error or "You cancelled this upload. Nothing was published.")
     elif record.status == yt.FAILED:

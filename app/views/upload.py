@@ -10,14 +10,17 @@ from iftyedits.config import Settings
 from iftyedits.core import metadata as md
 from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
+from iftyedits.core import thumbnails as th
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.core.rights import Rights
 from iftyedits.services.quick_upload import STATEMENT, Choices, QuickUploadService, rights_confirmed
+from iftyedits.services.thumbnails import ThumbnailService, build_thumbnail_service
 from iftyedits.services.youtube_upload import build_youtube_service
 from iftyedits.storage.db import open_database
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import ShortRepository
+from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.ui import chrome, notify, theme, youtube_panel
 from iftyedits.ui.formatting import escape_markdown, human_size
 from iftyedits.ui.shorts import clock
@@ -112,6 +115,137 @@ def _text_keys(project_id: int) -> tuple[str, str, str, str]:
 def _use_idea(idea_key: str, title_key: str) -> None:
     if st.session_state.get(idea_key):
         st.session_state[title_key] = st.session_state[idea_key]
+
+
+def _use_suggestion(choice_key: str, prompt_key: str) -> None:
+    chosen = st.session_state.get(choice_key)
+    if chosen:
+        st.session_state[prompt_key] = th.SUGGESTIONS.get(chosen, chosen)
+
+
+def _thumbnail_box(maker: ThumbnailService, project_id: int, length_s: float, saved: str) -> str:
+    """Make and choose the thumbnail. Returns the chosen name, empty for none."""
+    st.markdown("### Thumbnail")
+    prompt_key = f"up-tp-{project_id}"
+    chosen_key = f"up-thumb-{project_id}"
+    pick_key = f"up-ts-{project_id}"
+    st.pills(
+        "Suggestions",
+        list(th.SUGGESTIONS),
+        key=pick_key,
+        on_change=_use_suggestion,
+        args=(pick_key, prompt_key),
+    )
+    ideas_key = f"up-ideas-{project_id}"
+    if maker.publishing.model is not None and st.button(
+        "Ideas for this Short (AI)", key=f"up-ti-{project_id}"
+    ):
+        try:
+            with st.spinner("Thinking..."):
+                st.session_state[ideas_key] = list(maker.ideas(project_id))
+        except IftyEditsError as exc:
+            notify.error(exc)
+    if st.session_state.get(ideas_key):
+        idea_key = f"up-ti-pick-{project_id}"
+        st.pills(
+            "Ideas",
+            st.session_state[ideas_key],
+            key=idea_key,
+            on_change=_use_suggestion,
+            args=(idea_key, prompt_key),
+        )
+    prompt = st.text_area(
+        "Your prompt (optional)",
+        key=prompt_key,
+        max_chars=th.PROMPT_MAX,
+        placeholder="For example: surprised mood, headline about the sink, red colours",
+    )
+    left, right = st.columns(2)
+    headline = left.text_input(
+        "Headline (optional)", key=f"up-th-{project_id}", max_chars=th.HEADLINE_MAX
+    )
+    look = right.selectbox(
+        "Look",
+        ["", *th.LOOKS],
+        format_func=lambda k: th.LOOKS[k].label if k else "Automatic",
+        key=f"up-tl-{project_id}",
+        help="Used by the free thumbnail.",
+    )
+    longest = float(round(length_s, 1))
+    at = st.slider(
+        "Picture taken at (s)",
+        0.0,
+        longest,
+        min(1.5, longest / 2),
+        step=0.5,
+        key=f"up-ta-{project_id}",
+    )
+    free_col, paid_col = st.columns(2)
+    free = free_col.button(
+        "Make free thumbnail", key=f"up-tm-{project_id}", icon=":material/image:", width="stretch"
+    )
+    paid = paid_col.button(
+        "Draw with Gemini (paid)",
+        key=f"up-tg-{project_id}",
+        icon=":material/brush:",
+        width="stretch",
+        disabled=maker.image_model is None,
+    )
+    if maker.image_model is None:
+        st.caption(
+            "Gemini pictures are off. They need a key with billing: set IFTYEDITS_IMAGE_API_KEY "
+            "in .env and restart."
+        )
+    else:
+        st.caption(
+            "Each press of the paid button sends one frame and your prompt to Google and is "
+            "billed to your image key."
+        )
+    if free or paid:
+        try:
+            with st.spinner("Making the thumbnail..."):
+                if paid:
+                    made = maker.draw(project_id, at_s=at, prompt=prompt, headline=headline)
+                else:
+                    made = maker.design(
+                        project_id, at_s=at, prompt=prompt, headline=headline, look=look
+                    )
+        except IftyEditsError as exc:
+            notify.error(exc)
+        else:
+            st.session_state[chosen_key] = made.name
+            if made.note:
+                notify.info(made.note)
+    names = maker.listed(project_id)
+    if not names:
+        return ""
+    shown = names[:4]
+    current = st.session_state.get(chosen_key, saved)
+    if current in names and current not in shown:
+        shown = [current, *shown[:3]]
+    labels = {"": "No thumbnail"}
+    for number, (column, name) in enumerate(zip(st.columns(4), shown, strict=False), start=1):
+        path = thumbnail_path(maker.settings, project_id, name)
+        labels[name] = f"{number} ({'Gemini' if name.startswith('gemini') else 'free'})"
+        if path is not None:
+            column.image(str(path), caption=labels[name], width="stretch")
+    options = ["", *shown]
+    if current not in options:
+        current = ""
+    st.session_state[chosen_key] = current
+    chosen: str = st.radio(
+        "Thumbnail to send with the upload",
+        options,
+        format_func=labels.__getitem__,
+        horizontal=True,
+        key=chosen_key,
+    )
+    path = thumbnail_path(maker.settings, project_id, chosen) if chosen else None
+    if path is not None:
+        st.download_button(
+            "Download this picture", path.read_bytes(), file_name=path.name, mime="image/jpeg"
+        )
+    return chosen
 
 
 def _channel(service: QuickUploadService) -> tuple[str, str] | None:
@@ -224,6 +358,13 @@ with closing(open_database(settings.db_path)) as conn:
         description = st.text_area("Description", defaults.description, height=140, key=desc_key)
         hashtags = st.text_input("Hashtags", " ".join(defaults.hashtags), key=hash_key)
 
+        thumbnail = _thumbnail_box(
+            build_thumbnail_service(settings, conn),
+            pid,
+            project.config.duration_s,
+            settings_saved.get("thumbnail", ""),
+        )
+
         st.markdown("#### Audience")
         audiences = [k for k in rd.AUDIENCES if k]
         chosen = settings_saved.get("audience")
@@ -312,6 +453,7 @@ with closing(open_database(settings.db_path)) as conn:
         visibility=visibility or "",
         reviewed=reviewed,
         upload_again=again,
+        thumbnail=thumbnail,
     )
     try:
         plan = service.plan(pid, choices, channel)
@@ -332,8 +474,18 @@ with closing(open_database(settings.db_path)) as conn:
                 "Made for kids": rd.AUDIENCES.get(choices.audience, "Not chosen yet"),
                 "Category": yt.CATEGORIES.get(details.category_id, details.category_id),
                 "Search tags": ", ".join(details.tags) or "none",
+                "Thumbnail": (
+                    f"{details.thumbnail_name} · {human_size(details.thumbnail_size)}"
+                    if details.thumbnail_name
+                    else "none"
+                ),
             }
         )
+        if details.thumbnail_name:
+            picture = thumbnail_path(settings, pid, details.thumbnail_name)
+            if picture is not None:
+                st.image(str(picture), width=180)
+            st.caption(f"SHA-256 of the thumbnail: {details.thumbnail_sha256}")
         st.caption("SHA-256 of the video file")
         st.code(details.file_sha256, language="text", wrap_lines=True)
         st.caption("Description as sent")

@@ -1033,3 +1033,36 @@ models and a reset-time message were added (D56).
 Full suite with FFmpeg: 1793 passed, 1 skipped; Ruff, format and mypy clean. Against the real service the used-up model was passed over and `gemini-3.5-flash-lite` wrote
 upload text for 7 Shorts. **Not verified:** the daily limits of the two lite models, the second
 fallback, and the quality of the lite text (not reviewed by the owner).
+
+## A different view for part of a Short (2026-11-29)
+
+The Short editor can show a chosen stretch with another left-to-right position or as the whole
+picture (D57).
+
+Full suite with FFmpeg: 1818 passed, 1 skipped; Ruff, format and mypy clean. Rendered frames matched the expected view for all three usual
+views on generated video. One 12-second render of a real video showed both kinds of change
+(VideoToolbox, no captions). Checked in a browser: adding and moving a change on the real
+library without saving. **Not verified:** the owner's own export of a changed Short.
+
+## Thumbnails with the upload (2026-11-29)
+
+The Upload page can make a thumbnail from a prompt, with suggestions, and send it with the upload
+(D58): a free design drawn on this computer, or a paid Gemini picture when an image key is set.
+Migration `0013`.
+
+Full suite with FFmpeg: 1876 passed, 1 skipped; Ruff, format and mypy clean. The image model and
+`thumbnails.set` were tested against local stand-ins only. **Not verified:** a paid Gemini picture
+(no key with billing), setting a thumbnail on the real channel (including whether it is verified),
+and the owner's judgement of the designs.
+
+## Live editor preview (2026-11-29)
+
+The owner reported that view changes did not show in the preview and that the preview video sat
+under the export. The preview now follows the edited stretch, has a heading naming the view, shows
+the yellow box for every cut view, comes first on a phone, and stays on screen when the controls
+are longer than it. **Preview video** is listed above **Your Short**, and an out-of-date video says
+so. Also fixed: opening the database from the app and the worker at once could report a failed
+migration ("duplicate column name") although it had been applied.
+
+Full suite with FFmpeg: 1879 passed, 1 skipped; Ruff, format and mypy clean. Checked in a browser on the real
+library without saving (desktop and 375 px). Sliders update on release, not while dragging.

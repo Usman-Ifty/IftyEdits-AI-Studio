@@ -8,14 +8,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 from iftyedits.config import Settings
 from iftyedits.core.models import Video
 from iftyedits.pipeline.jobs import RENDER_SHORT
 from iftyedits.services.ingest import IngestService
+from iftyedits.services.shorts import ShortService
 from iftyedits.storage.clips import ClipRepository
-from iftyedits.storage.shorts import ShortRepository
+from iftyedits.storage.shorts import KIND_EXPORT, KIND_PREVIEW, ShortRepository
 from tests.clip_db_fakes import save_transcript
 from tests.clip_fakes import new_analysis, podcast
 from tests.conftest import MakeMedia
@@ -127,3 +129,134 @@ def test_split_layout_is_saved_and_a_hidden_crop_survives(
     back = ShortRepository(db_conn).list_projects(video.id)[0].config
     assert back.layout == "crop" and back.crop_position == 0.8 and back.facecam is None
     assert back.captions.position == 0.68
+
+
+def test_a_part_of_the_short_gets_its_own_view_and_is_saved(
+    app_env: None, db_conn: sqlite3.Connection, video: Video
+) -> None:
+    _analyse(db_conn, video)
+    app = _run()
+    _button(app, "Change the view from the preview time").click()
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    next(s for s in app.slider if s.label == "Move left or right").set_value(90)
+    app.run()
+    next(n for n in app.number_input if n.label == "To (s)").set_value(4.0)
+    app.run()
+    next(s for s in app.slider if s.label == "Preview at (s)").set_value(10.0)
+    app.run()
+    _button(app, "Change the view from the preview time").click()
+    app.run()
+    [s for s in app.selectbox if s.label == "Show"][1].set_value("full")
+    app.run()
+    _button(app, "Save").click()
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    saved = ShortRepository(db_conn).list_projects(video.id)[0].config
+    first, second = saved.view_changes
+    assert (first.start_s - saved.start_s, first.end_s - saved.start_s) == (1.5, 4.0)
+    assert (first.layout, first.position) == ("crop", 0.9)
+    assert (second.start_s - saved.start_s, second.layout) == (10.0, "full")
+    next(b for b in app.button if b.label == "Remove").click()
+    app.run()
+    _button(app, "Save").click()
+    app.run()
+    left = ShortRepository(db_conn).list_projects(video.id)[0].config.view_changes
+    assert left == (second,)
+
+
+def test_overlapping_view_changes_cannot_be_saved(
+    app_env: None, db_conn: sqlite3.Connection, video: Video
+) -> None:
+    _analyse(db_conn, video)
+    app = _run()
+    add = "Change the view from the preview time"
+    _button(app, add).click()
+    app.run()
+    next(s for s in app.slider if s.label == "Preview at (s)").set_value(10.0)
+    app.run()
+    _button(app, add).click()
+    app.run()
+    next(n for n in app.number_input if n.label == "To (s)").set_value(12.0)
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert _button(app, "Save").disabled and _button(app, "Export Short").disabled
+
+
+def _preview_at(app: AppTest) -> object:
+    return next(s for s in app.slider if s.label == "Preview at (s)").value
+
+
+def test_the_preview_follows_the_view_being_changed(
+    app_env: None,
+    db_conn: sqlite3.Connection,
+    video: Video,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    picture = tmp_path / "still.png"
+    Image.new("RGB", (1280, 720), "#224466").save(picture)
+    monkeypatch.setattr(ShortService, "still", lambda *_: picture)  # stands in for FFmpeg
+    _analyse(db_conn, video)
+    app = _run()
+    _button(app, "Change the view from the preview time").click()
+    app.run()
+    next(s for s in app.slider if s.label == "Preview at (s)").set_value(10.0)
+    app.run()
+    assert any("usual view" in m.value for m in app.markdown)
+    # editing the stretch (1.5s to 6.5s) brings the preview back inside it
+    next(s for s in app.slider if s.label == "Move left or right").set_value(20)
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert _preview_at(app) == 1.5
+    assert any("changed view" in m.value for m in app.markdown)
+    # a moment already inside the stretch is left alone
+    next(s for s in app.slider if s.label == "Preview at (s)").set_value(4.0)
+    app.run()
+    next(s for s in app.slider if s.label == "Move left or right").set_value(30)
+    app.run()
+    assert _preview_at(app) == 4.0
+    next(n for n in app.number_input if n.label == "From (s)").set_value(5.0)
+    app.run()
+    assert _preview_at(app) == 5.0
+    # editing the usual view moves the preview to the nearest moment outside every stretch
+    next(s for s in app.slider if s.label == "Left to right").set_value(70)
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert _preview_at(app) == 4.5
+    assert any("usual view" in m.value for m in app.markdown)
+
+
+def test_the_preview_video_sits_above_the_export_and_says_when_it_is_old(
+    app_env: None, db_conn: sqlite3.Connection, video: Video, tmp_path: Path
+) -> None:
+    _analyse(db_conn, video)
+    app = _run()
+    repo = ShortRepository(db_conn)
+    project = repo.list_projects(video.id)[0]
+    for kind in (KIND_EXPORT, KIND_PREVIEW):
+        config = project.config
+        digest = config.config_hash(video_sha256=video.sha256, kind=kind, has_audio=True)
+        render = repo.create_render(project.id, kind, digest, config)
+        repo.mark_running(render.id)
+        out = tmp_path / f"{kind}.mp4"
+        out.write_bytes(b"not really a video")
+        repo.mark_succeeded(
+            render.id,
+            output_path=out,
+            width=1080,
+            height=1920,
+            duration_s=20.0,
+            size_bytes=18,
+            has_audio=True,
+            encoder="libx264",
+        )
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    headings = [m.value for m in app.markdown if m.value in ("**Preview video**", "**Your Short**")]
+    assert headings == ["**Preview video**", "**Your Short**"]
+    assert not any("earlier settings" in c.value for c in app.caption)
+    next(s for s in app.slider if s.label == "Left to right").set_value(80)
+    app.run()
+    old = [c.value for c in app.caption if "earlier settings" in c.value]
+    assert len(old) == 2 and "Press Preview video" in old[0] and "Press Export Short" in old[1]

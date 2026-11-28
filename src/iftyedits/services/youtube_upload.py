@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -35,9 +36,15 @@ from iftyedits.core.errors import (
 from iftyedits.pipeline.jobs import UPLOAD_YOUTUBE, JobQueue
 from iftyedits.services.publishing import PublishingService
 from iftyedits.services.upload_package import build_package
+from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.storage.youtube import UploadRecord, YouTubeRepository
 
 ClientFactory = Callable[[], YouTubeClient]
+
+PROCESSING_CHECKS = 20
+PROCESSING_WAIT_S = 15.0
+THUMBNAIL_SET = "Thumbnail set."
+THUMBNAIL_EARLY = "Thumbnail sent while YouTube was still processing. Check it in YouTube Studio."
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +75,14 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def thumbnail_fields(settings: Settings, project_id: int, name: str) -> tuple[str, int, str]:
+    """``(name, size, SHA-256)`` of a stored thumbnail, or empty values when there is none."""
+    path = thumbnail_path(settings, project_id, name) if name else None
+    if path is None:
+        return "", 0, ""
+    return name, path.stat().st_size, sha256_file(path)
+
+
 class YouTubeUploadService:
     """Use cases for connecting, approving and uploading."""
 
@@ -79,6 +94,7 @@ class YouTubeUploadService:
         client_factory: ClientFactory | None = None,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.settings = settings
         self.conn = conn
@@ -87,6 +103,7 @@ class YouTubeUploadService:
         self.queue = JobQueue(conn)
         self._factory = client_factory or self._default_client
         self._now = now
+        self._sleep = sleep
 
     # ------------------------------------------------------------------ connection
 
@@ -140,7 +157,11 @@ class YouTubeUploadService:
         settings, _ = self.publishing.choices(project_id)
         path = render.output_path
         category = settings.get("category", yt.DEFAULT_CATEGORY_ID)
+        thumbnail = thumbnail_fields(self.settings, project_id, settings.get("thumbnail", ""))
         return yt.UploadDetails(
+            thumbnail_name=thumbnail[0],
+            thumbnail_size=thumbnail[1],
+            thumbnail_sha256=thumbnail[2],
             category_id=category,
             project_id=project_id,
             render_id=render.id,
@@ -328,10 +349,53 @@ class YouTubeUploadService:
             self.repo.fail(upload_id, exc.kind, str(exc))
             raise
         self.repo.succeed(upload_id, video_id)
+        approved = self._as_details(record)
+        if approved.thumbnail_name:
+            # the video is up whatever happens to its picture
+            if on_progress:
+                on_progress(1.0, "Setting the thumbnail")
+            note = self._send_thumbnail(client, video_id, approved, cancelled)
+            self.repo.note_thumbnail(upload_id, note)
         done = self.repo.get(upload_id)
         if done is None:
             raise UploadNotApprovedError("The upload record disappeared.")
         return done
+
+    def _send_thumbnail(
+        self,
+        client: YouTubeClient,
+        video_id: str,
+        approved: yt.UploadDetails,
+        cancelled: Callable[[], bool],
+    ) -> str:
+        """Set the approved picture once YouTube has processed the video. Says what happened."""
+        path = thumbnail_path(self.settings, approved.project_id, approved.thumbnail_name)
+        try:
+            picture = path.read_bytes() if path else b""
+        except OSError:
+            picture = b""
+        if hashlib.sha256(picture).hexdigest() != approved.thumbnail_sha256:
+            return "Thumbnail not sent: the approved picture changed or is gone."
+        state = ""
+        for check in range(PROCESSING_CHECKS):
+            if cancelled():
+                return "Thumbnail not sent because you cancelled. Set it in YouTube Studio."
+            try:
+                state = client.processing_status(video_id)
+            except YouTubeError:
+                break  # try the picture anyway
+            if state in ("succeeded", "failed", "terminated"):
+                break
+            if check + 1 < PROCESSING_CHECKS:
+                self._sleep(PROCESSING_WAIT_S)
+        try:
+            client.set_thumbnail(video_id, picture)
+        except YouTubeError as exc:
+            return (
+                f"Thumbnail not set. {exc} Custom thumbnails need a verified channel "
+                "(youtube.com/verify). You can add the picture in YouTube Studio."
+            )
+        return THUMBNAIL_SET if state == "succeeded" else THUMBNAIL_EARLY
 
     @staticmethod
     def _as_details(record: UploadRecord) -> yt.UploadDetails:
@@ -350,6 +414,9 @@ class YouTubeUploadService:
             made_for_kids=bool(d["made_for_kids"]),
             channel_id=str(d["channel_id"]),
             channel_title=str(d["channel_title"]),
+            thumbnail_name=str(d.get("thumbnail_name", "")),
+            thumbnail_size=int(d.get("thumbnail_size", 0)),
+            thumbnail_sha256=str(d.get("thumbnail_sha256", "")),
         )
 
     def _export_path(self, record: UploadRecord) -> Path:

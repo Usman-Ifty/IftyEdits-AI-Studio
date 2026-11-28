@@ -470,6 +470,35 @@ class YouTubeClient:
         first = items[0]
         return str(first["id"]), str(first.get("snippet", {}).get("title", ""))
 
+    def processing_status(self, video_id: str) -> str:
+        """YouTube's processing state of an uploaded video (empty when it does not say)."""
+        query = urllib.parse.urlencode({"part": "processingDetails", "id": video_id})
+        items = self._get_json(f"{self._api}/videos?{query}").get("items")
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            return ""
+        details = items[0].get("processingDetails")
+        return str(details.get("processingStatus", "")) if isinstance(details, dict) else ""
+
+    def set_thumbnail(self, video_id: str, jpeg: bytes) -> None:
+        """``thumbnails.set``: give one of the owner's videos this picture."""
+        query = urllib.parse.urlencode({"videoId": video_id, "uploadType": "media"})
+        req = urllib.request.Request(  # noqa: S310 - base address checked in __init__
+            f"{self._upload}/thumbnails/set?{query}",
+            data=jpeg,
+            headers={
+                "Authorization": f"Bearer {self.access_token()}",
+                "Content-Type": "image/jpeg",
+            },
+            method="POST",
+        )
+        try:
+            with _OPENER.open(req, timeout=max(self._timeout, 120.0)) as response:
+                response.read(500_000)
+        except urllib.error.HTTPError as exc:
+            raise self._error(exc) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise YouTubeError("Could not reach YouTube.", yt.KIND_NETWORK) from exc
+
     def upload(
         self,
         path: Path,

@@ -25,6 +25,7 @@ from iftyedits.core.captions import CaptionCue
 from iftyedits.core.errors import ExternalToolError, ShortRenderError
 from iftyedits.core.protocols import MediaProber, MediaTranscoder
 from iftyedits.core.shorts import (
+    LAYOUT_CROP,
     LAYOUT_FULL,
     LAYOUT_SPLIT,
     OUTPUT_SIZES,
@@ -36,7 +37,9 @@ from iftyedits.core.shorts import (
     SplitFrame,
     compose_full,
     compose_split,
+    compute_crop,
     crop_x_expression,
+    visible_changes,
 )
 
 DURATION_TOLERANCE_S = 0.5
@@ -143,35 +146,45 @@ def _crop_step(config: ShortConfig, crop: CropGeometry) -> str:
 
 
 def _whole_picture_graph(
-    picture: Box, out_w: int, out_h: int, fps: int, finish: Sequence[str]
+    picture: Box,
+    out_w: int,
+    out_h: int,
+    fps: int,
+    finish: Sequence[str],
+    *,
+    source: str = "0:v:0",
+    tag: str = "",
+    output: str = "base",
 ) -> str:
-    """The blurred backdrop with the whole picture laid on it."""
+    """The blurred backdrop with the whole picture laid on it. ``tag`` keeps the inner labels
+    apart when the graph is used beside another view."""
     graph = (
-        f"[0:v:0]fps={fps},split=2[bg0][fg0];"
-        f"{_backdrop(out_w, out_h)};"
-        f"[fg0]scale={picture.width}:{picture.height}:flags=lanczos,setsar=1[fg];"
+        f"[{source}]fps={fps},split=2[{tag}bg0][{tag}fg0];"
+        f"{_backdrop(out_w, out_h, tag)};"
+        f"[{tag}fg0]scale={picture.width}:{picture.height}:flags=lanczos,setsar=1[{tag}fg];"
     )
-    place = f"[bg][fg]overlay={picture.x}:{picture.y}"
-    return graph + ",".join([place, "setsar=1", *finish]) + "[base]"
+    place = f"[{tag}bg][{tag}fg]overlay={picture.x}:{picture.y}"
+    return graph + ",".join([place, "setsar=1", *finish]) + f"[{output}]"
 
 
-def _backdrop(out_w: int, out_h: int) -> str:
+def _backdrop(out_w: int, out_h: int, tag: str = "") -> str:
     """``[bg0]`` filled over the screen, blurred and dimmed, as ``[bg]``."""
     small_w = out_w // BACKDROP_SHRINK // 2 * 2
     small_h = out_h // BACKDROP_SHRINK // 2 * 2
     return (
-        f"[bg0]scale={small_w}:{small_h}:force_original_aspect_ratio=increase,"
+        f"[{tag}bg0]scale={small_w}:{small_h}:force_original_aspect_ratio=increase,"
         f"crop={small_w}:{small_h},gblur=sigma={BACKDROP_BLUR},"
-        f"eq=brightness=-{BACKDROP_DIM},scale={out_w}:{out_h},setsar=1[bg]"
+        f"eq=brightness=-{BACKDROP_DIM},scale={out_w}:{out_h},setsar=1[{tag}bg]"
     )
 
 
-def _split_graph(plan: SplitFrame, fps: int, finish: Sequence[str]) -> str:
+def _split_graph(plan: SplitFrame, fps: int, finish: Sequence[str], source: str = "0:v:0") -> str:
     """The face camera panel stacked on the game panel, over a backdrop if room is left."""
     if plan.rest:
-        graph = f"[0:v:0]fps={fps},split=3[cam0][game0][bg0];{_backdrop(plan.out_w, plan.out_h)};"
+        graph = f"[{source}]fps={fps},split=3[cam0][game0][bg0];"
+        graph += f"{_backdrop(plan.out_w, plan.out_h)};"
     else:
-        graph = f"[0:v:0]fps={fps},split=2[cam0][game0];"
+        graph = f"[{source}]fps={fps},split=2[cam0][game0];"
     for name, box, height in (
         ("cam", plan.cam_source, plan.cam_h),
         ("game", plan.game_source, plan.game_h),
@@ -188,16 +201,10 @@ def _split_graph(plan: SplitFrame, fps: int, finish: Sequence[str]) -> str:
     return graph + ",".join([stack, "setsar=1", *finish]) + "[base]"
 
 
-def _video_chain(
-    config: ShortConfig, crop: CropGeometry, fps: int, has_captions: bool, duration_s: float
+def _base_graph(
+    config: ShortConfig, crop: CropGeometry, fps: int, finish: Sequence[str], source: str
 ) -> str:
-    polish = config.polish
-    finish: list[str] = []
-    if polish.has_color_change:
-        finish.append(
-            f"eq=brightness={polish.brightness:.3f}:contrast={polish.contrast:.3f}"
-            f":saturation={polish.saturation:.3f}"
-        )
+    """The usual view of the Short, as ``[base]``."""
     if config.layout == LAYOUT_SPLIT and config.facecam is not None:
         split = compose_split(
             crop.source_w,
@@ -208,22 +215,111 @@ def _video_chain(
             reach=config.facecam_reach,
             side=config.side_cam,
         )
-        graph = _split_graph(split, fps, finish)
-    elif config.layout == LAYOUT_FULL:
+        return _split_graph(split, fps, finish, source)
+    if config.layout == LAYOUT_FULL:
         picture = compose_full(crop.source_w, crop.source_h, crop.out_w, crop.out_h)
-        graph = _whole_picture_graph(picture, crop.out_w, crop.out_h, fps, finish)
-    else:
-        steps = [
-            f"fps={fps}",
-            _crop_step(config, crop),
-            f"scale={crop.out_w}:{crop.out_h}:flags=lanczos",
-            "setsar=1",
-            *finish,
-        ]
-        graph = "[0:v:0]" + ",".join(steps) + "[base]"
+        return _whole_picture_graph(picture, crop.out_w, crop.out_h, fps, finish, source=source)
+    steps = [
+        f"fps={fps}",
+        _crop_step(config, crop),
+        f"scale={crop.out_w}:{crop.out_h}:flags=lanczos",
+        "setsar=1",
+        *finish,
+    ]
+    return f"[{source}]" + ",".join(steps) + "[base]"
+
+
+def _during(spans: Sequence[tuple[float, float]]) -> str:
+    """FFmpeg expression that is true inside any of the ``(from, to)`` spans."""
+    return "+".join(f"gte(t,{first:.3f})*lt(t,{last:.3f})" for first, last in spans)
+
+
+def _moved_window(
+    crop: CropGeometry,
+    moves: Sequence[tuple[float, float, float]],
+    fps: int,
+    finish: Sequence[str],
+    source: str,
+) -> str:
+    """The window at the place chosen for each ``(from, to, position)``, as ``[moved]``."""
+    windows = [
+        (last, compute_crop(crop.source_w, crop.source_h, position)) for _, last, position in moves
+    ]
+    x = str(windows[-1][1].x)
+    for last, window in reversed(windows[:-1]):
+        x = f"if(lt(t,{last:.3f}),{window.x},{x})"
+    first = windows[0][1]
+    steps = [
+        f"fps={fps}",
+        f"crop={first.width}:{first.height}:x='{x}':y={first.y}",
+        f"scale={crop.out_w}:{crop.out_h}:flags=lanczos",
+        "setsar=1",
+        *finish,
+    ]
+    return f"[{source}]" + ",".join(steps) + "[moved]"
+
+
+def _picture_graph(
+    config: ShortConfig, crop: CropGeometry, fps: int, finish: Sequence[str]
+) -> tuple[str, str]:
+    """The picture of the whole clip and the label it ends in.
+
+    Without view changes this is the usual view. Each kind of change is one more copy of the
+    source, laid over the usual view only during its stretches.
+    """
+    changes = visible_changes(config)
+    moves = [(a, b, c.position) for a, b, c in changes if c.layout == LAYOUT_CROP]
+    whole = [(a, b) for a, b, c in changes if c.layout == LAYOUT_FULL]
+    if config.layout == LAYOUT_FULL:
+        whole = []  # that is the usual view already
+    if not moves and not whole:
+        return _base_graph(config, crop, fps, finish, "0:v:0"), "base"
+    copies = 1 + bool(moves) + bool(whole)
+    names = [f"src{index}" for index in range(copies)]
+    parts = [
+        f"[0:v:0]split={copies}" + "".join(f"[{name}]" for name in names),
+        _base_graph(config, crop, fps, finish, names[0]),
+    ]
+    layers: list[tuple[str, str]] = []
+    spare = iter(names[1:])
+    if moves:
+        parts.append(_moved_window(crop, moves, fps, finish, next(spare)))
+        layers.append(("moved", _during([(a, b) for a, b, _ in moves])))
+    if whole:
+        picture = compose_full(crop.source_w, crop.source_h, crop.out_w, crop.out_h)
+        parts.append(
+            _whole_picture_graph(
+                picture,
+                crop.out_w,
+                crop.out_h,
+                fps,
+                finish,
+                source=next(spare),
+                tag="w",
+                output="whole",
+            )
+        )
+        layers.append(("whole", _during(whole)))
     last = "base"
+    for index, (layer, when) in enumerate(layers):
+        parts.append(f"[{last}][{layer}]overlay=0:0:enable='{when}'[mix{index}]")
+        last = f"mix{index}"
+    return ";".join(parts), last
+
+
+def _video_chain(
+    config: ShortConfig, crop: CropGeometry, fps: int, has_captions: bool, duration_s: float
+) -> str:
+    polish = config.polish
+    finish: list[str] = []
+    if polish.has_color_change:
+        finish.append(
+            f"eq=brightness={polish.brightness:.3f}:contrast={polish.contrast:.3f}"
+            f":saturation={polish.saturation:.3f}"
+        )
+    graph, last = _picture_graph(config, crop, fps, finish)
     if has_captions:
-        graph += ";[base][1:v]overlay=0:0:eof_action=pass:format=auto[lay]"
+        graph += f";[{last}][1:v]overlay=0:0:eof_action=pass:format=auto[lay]"
         last = "lay"
     tail: list[str] = []
     if polish.fade_in_s > 0:

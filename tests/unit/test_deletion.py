@@ -19,6 +19,7 @@ from iftyedits.services.highlights import parts_path
 from iftyedits.services.ingest import IngestService
 from iftyedits.services.shorts import source_folder
 from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRepository
+from iftyedits.storage.thumbnails import thumbnail_folder
 from iftyedits.storage.video_urls import VideoUrlRepository
 from iftyedits.storage.videos import VideoRepository
 from tests.conftest import MakeMedia
@@ -263,3 +264,13 @@ def test_a_missing_file_does_not_stop_the_rest(library: Library) -> None:
     library.first_files[0].unlink()
     DeletionService(library.settings, library.conn).delete([library.video.id])
     assert library.count("videos") == 0 and not library.original.exists()
+
+
+def test_a_deleted_shorts_thumbnails_go_with_it(library: Library) -> None:
+    picture = _file(
+        thumbnail_folder(library.settings, library.first.id) / "design-0123456789ab.jpg"
+    )
+    kept = _file(thumbnail_folder(library.settings, library.second.id) / "design-0123456789ab.jpg")
+    service = DeletionService(library.settings, library.conn)
+    service.delete(project_ids=[library.first.id])
+    assert not picture.exists() and kept.exists()

@@ -240,13 +240,18 @@ Relative paths resolve against `IFTYEDITS_HOME`, or the current directory if uns
 | `IFTYEDITS_LLM_FALLBACK_MODELS` | empty | Comma-separated models asked in order when `IFTYEDITS_LLM_MODEL` is out of its daily limit, rate limited or busy |
 | `IFTYEDITS_LLM_TIMEOUT_S` | `180` | Per-request time limit |
 | `IFTYEDITS_LLM_MAX_TRANSCRIPT_CHARS` | `12000` | Transcript characters sent per request |
+| `IFTYEDITS_IMAGE_API_KEY` | empty | Gemini key with billing, used only for paid thumbnail pictures; empty turns them off. Never shown or logged |
+| `IFTYEDITS_IMAGE_MODEL` | `gemini-nano-banana-2.1` | Image model asked for paid thumbnails |
+| `IFTYEDITS_IMAGE_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | Image service address (https, or this computer) |
+| `IFTYEDITS_IMAGE_TIMEOUT_S` | `180` | Time limit for one picture |
 
 ## Optional YouTube upload (Phase 7)
 
 Connect a YouTube account in Settings (optional) and upload a Short as **Private or Unlisted**:
 one screen on the **Upload** page ending in one **Approve and upload** button, or the longer
-Upload package checklist with a typed approval. Both show the exact details first. The studio never publishes or
-schedules. Manual export remains available. Setup, limits and security: [docs/YOUTUBE.md](docs/YOUTUBE.md).
+Upload package checklist with a typed approval. Both show the exact details first. The Upload page
+can also make a thumbnail (free design, or a paid Gemini picture) and send it with the upload. The
+studio never publishes or schedules. Manual export remains available. Setup, limits and security: [docs/YOUTUBE.md](docs/YOUTUBE.md).
 Variables: `IFTYEDITS_YOUTUBE_CLIENT_SECRETS`, `IFTYEDITS_YOUTUBE_TOKEN_PATH`,
 `IFTYEDITS_YOUTUBE_CHUNK_MB`, `IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`.
 

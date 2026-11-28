@@ -56,6 +56,7 @@ class Google:
         self.videos: list[dict[str, object]] = []  # videos.list items
         self.report: dict[str, object] = {}
         self.report_status = 200
+        self.thumbnail_status = 200
         self.traffic: dict[str, object] = {}
         google = self
 
@@ -89,6 +90,8 @@ class Google:
                     if form.get("grant_type") == ["authorization_code"]:
                         out["refresh_token"] = REFRESH
                     return self._send(200, json.dumps(out).encode())
+                if self.path.startswith("/upload/youtube/v3/thumbnails/set"):
+                    return self._send(google.thumbnail_status, b"{}")
                 if self.path.startswith("/upload/youtube/v3/videos"):
                     if google.start_status != 200:
                         return self._send(google.start_status, google.start_body)

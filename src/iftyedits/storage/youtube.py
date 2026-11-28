@@ -12,7 +12,8 @@ from iftyedits.storage.db import transaction, utc_now
 
 _COLUMNS = (
     "id, project_id, render_id, status, details, fingerprint, approved_at, started_at, "
-    "finished_at, bytes_sent, youtube_video_id, error_kind, error, job_id, created_at, updated_at"
+    "finished_at, bytes_sent, youtube_video_id, error_kind, error, job_id, created_at, updated_at, "
+    "thumbnail_note"
 )
 
 
@@ -36,6 +37,7 @@ class UploadRecord:
     job_id: int | None
     created_at: str
     updated_at: str
+    thumbnail_note: str | None = None
 
     @property
     def label(self) -> str:
@@ -68,6 +70,7 @@ def _record(row: sqlite3.Row) -> UploadRecord:
         job_id=row["job_id"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        thumbnail_note=row["thumbnail_note"],
     )
 
 
@@ -169,6 +172,13 @@ class YouTubeRepository:
             "bytes_sent = COALESCE(json_extract(details, '$.file_size'), bytes_sent), "
             "finished_at = ?, updated_at = ? WHERE id = ? AND status = 'uploading'",
             (video_id, now, now, upload_id),
+        )
+
+    def note_thumbnail(self, upload_id: int, note: str) -> None:
+        """Record what happened to the upload's thumbnail."""
+        self.conn.execute(
+            "UPDATE youtube_uploads SET thumbnail_note = ?, updated_at = ? WHERE id = ?",
+            (note[:500], utc_now(), upload_id),
         )
 
     def fail(self, upload_id: int, kind: str, message: str) -> None:

@@ -30,6 +30,7 @@ from iftyedits.core.shorts import (
     CaptionStyle,
     PolishSettings,
     ShortConfig,
+    ViewChange,
     apply_layout,
     compute_crop,
 )
@@ -552,3 +553,60 @@ def test_missing_translator_fails_the_render_clearly(
     request = service.request_render(project, KIND_EXPORT)
     with pytest.raises(ShortRenderError, match="English captions"):
         service.run_render(request.render.id)
+
+
+@pytest.mark.parametrize("layout", ["crop", "split", "full"])
+def test_a_part_of_a_short_is_shown_differently(
+    make_short: Setup, ffmpeg: str, tmp_path: Path, layout: str
+) -> None:
+    service, project = make_short("land.mp4")
+    base = service.project(project).config
+    camera = (0.7, 0.0, 0.3, 0.35) if layout == "split" else None
+    config = replace(
+        apply_layout(base, layout, camera),
+        captions=replace(base.captions, enabled=False),
+        view_changes=(
+            ViewChange(3.0, 4.0, position=0.0),
+            ViewChange(5.0, 6.0, position=1.0),
+            ViewChange(6.5, 7.5, "full"),
+        ),
+    )
+    service.save_config(project, config)
+    out = _run(service, project=project)
+    source = service.original_path(service.videos.list_recent(-1)[0])
+    # (seconds into the Short, view and place expected there)
+    for at, view, position in (
+        (0.5, layout, 0.5),
+        (1.5, "crop", 0.0),
+        (2.5, layout, 0.5),
+        (3.5, "crop", 1.0),
+        (5.0, "full", 0.5),
+        (5.8, layout, 0.5),
+    ):
+        got = extract_frame(service.transcoder(), out, at, tmp_path / f"out_{at}.png")
+        frame = extract_frame(service.transcoder(), source, 2.0 + at, tmp_path / f"in_{at}.png")
+        with Image.open(got) as made, Image.open(frame) as original:
+            wanted = {
+                name: framed_still(
+                    original,
+                    compute_crop(1280, 720, place),
+                    None,
+                    config.captions,
+                    out_height=1920,
+                    layout=kind,
+                    facecam=camera,
+                )
+                for name, kind, place in (
+                    ("wanted", view, position),
+                    ("left", "crop", 0.0),
+                    ("right", "crop", 1.0),
+                    ("usual", layout, 0.5),
+                    ("whole", "full", 0.5),
+                )
+            }
+            errors = {
+                name: sum(ImageStat.Stat(ImageChops.difference(made.convert("RGB"), s)).mean) / 3
+                for name, s in wanted.items()
+            }
+        assert errors["wanted"] <= min(errors.values()) + 0.01, (at, errors)
+        assert errors["wanted"] < 15, (at, errors)

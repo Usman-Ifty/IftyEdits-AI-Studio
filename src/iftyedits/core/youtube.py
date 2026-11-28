@@ -88,6 +88,10 @@ class UploadDetails:
     channel_id: str
     channel_title: str
     category_id: str = DEFAULT_CATEGORY_ID
+    thumbnail_name: str = ""
+    """A picture of the Short's thumbnail folder to set after the upload, or empty for none."""
+    thumbnail_size: int = 0
+    thumbnail_sha256: str = ""
 
     def to_dict(self) -> dict[str, object]:
         """Plain dict for storage and display."""
@@ -95,6 +99,9 @@ class UploadDetails:
         data["tags"] = list(self.tags)
         if self.category_id == DEFAULT_CATEGORY_ID:
             del data["category_id"]  # approvals made before categories existed stay valid
+        if not self.thumbnail_name:
+            for name in ("thumbnail_name", "thumbnail_size", "thumbnail_sha256"):
+                del data[name]  # as for approvals made before thumbnails existed
         return data
 
     def fingerprint(self) -> str:

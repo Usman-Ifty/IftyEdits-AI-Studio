@@ -32,6 +32,7 @@ from iftyedits.storage.db import utc_now
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.publishing import PublishRepository, StoredMetadata, StoredReview
 from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRender, ShortRepository
+from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.storage.transcripts import TranscriptRepository
 from iftyedits.storage.video_urls import VideoUrlRepository
 from iftyedits.storage.videos import VideoRepository
@@ -559,6 +560,15 @@ class PublishingService:
         self.project(project_id)
         checks, _, _ = self._readiness_row(project_id)
         self._save_readiness(project_id, checks=checks | {key} if value else checks - {key})
+
+    def set_thumbnail(self, project_id: int, name: str) -> None:
+        """Record which thumbnail goes with the upload; empty for none."""
+        self.project(project_id)
+        if name and thumbnail_path(self.settings, project_id, name) is None:
+            raise PublishError("That thumbnail is not available.")
+        _, settings, _ = self._readiness_row(project_id)
+        kept = {k: v for k, v in settings.items() if k != "thumbnail"}
+        self._save_readiness(project_id, settings={**kept, **({"thumbnail": name} if name else {})})
 
     def set_setting(self, project_id: int, key: str, value: str) -> None:
         """Record an upload setting the owner chose (audience, visibility)."""

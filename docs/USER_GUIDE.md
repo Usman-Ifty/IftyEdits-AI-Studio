@@ -309,6 +309,11 @@ cannot be queued is listed with the reason; the others still export.
 Open it with **Edit** on a Short or a suggested clip. Nothing here changes your original video or
 the transcript; changes are saved for that one Short.
 
+The **Live preview** sits beside the controls (above them on a phone). It updates when you let go
+of a slider or change a value. Editing a view change moves the preview into that stretch; editing
+the usual view moves it outside every stretch. Its heading says which view you are seeing. Where
+the sides are cut, the picture underneath marks the shown part with a yellow box.
+
 - **Time**: start and end in seconds (3 to 180). **Reset time** restores the suggestion.
 - **View**:
   - *Speaker on top, game below*: the talking person's camera takes the top (40% to 46%), the
@@ -320,6 +325,13 @@ the transcript; changes are saved for that one Short.
   - *Whole picture*: the complete frame on a blurred copy of itself.
   - *Fill screen*: cuts the sides. **Follow faces** moves the window with the person (needs
     `uv run iftyedits models download yunet`, 227 KB); **Left to right** places it by hand.
+  - **Change the view for part of this Short**: move **Preview at (s)** to the moment and press
+    **Change the view from the preview time**. Set **From (s)** and **To (s)** (seconds from the
+    start of the Short, at least 0.5 apart, no overlaps, up to 20). **Part of the picture** fills
+    the screen with the part you choose using **Move left or right**; the yellow box under the
+    preview shows it. **Whole picture** shows the complete frame. The switch is instant, and the
+    rest of the Short keeps its view. Captions stay at their height. A change stays on the same
+    moment of the video if you later move the start. Press **Export Short** again afterwards.
 - **Captions**: on or off, language (*English* is a machine translation made at export, so read it
   before uploading; *As spoken* writes Hindi and Urdu in Roman letters), style, size and height.
   Colours, outline, background and word highlight are under **More style options**. Correct text
@@ -327,7 +339,9 @@ the transcript; changes are saved for that one Short.
 - **Sound and quality**: sound, volume, even loudness, size and quality; fades and colour are
   folded away. **Reset everything** is here.
 - **Export Short** makes the finished file in `data/exports/shorts/` and never overwrites an
-  earlier one. **Preview video** makes a small test clip. **Save** keeps the settings.
+  earlier one. **Preview video** makes a small test clip. **Save** keeps the settings. The preview
+clip is shown above the exported Short. A video made before your latest changes says so; make it
+again to update it.
 
 Faces are only located, never identified, and nothing about them is stored.
 `IFTYEDITS_FACE_FRAMING=false` turns face finding off.
@@ -571,20 +585,50 @@ Once connected, open **Upload** (or **Upload** on a Home card, or **Upload to Yo
 Shorts) and pick a Short. The page is laid out like YouTube's upload screen, with a preview beside
 the form. Title, description and hashtags are filled in from your saved text, from Claude when
 connected, or otherwise from the names of the Short and the video; **Show more** holds the tags and
-the category. Change anything you like. Thumbnails, Public and scheduling are not available. Then:
+the category. Change anything you like. A thumbnail is optional (see below). Public and
+scheduling are not available. Then:
 
 1. Answer **Source rights** and tick that the details are accurate. This is asked once per source
    video. Unverified statuses need a second acknowledgement.
 2. Choose whether the video is made for kids. Visibility starts at **Private**.
 3. Watch the video and tick the review statement.
 4. Check **Exactly what will be sent** (channel, file, SHA-256, title, description, tags,
-   visibility, audience) and press **Approve and upload**.
+   visibility, audience, thumbnail) and press **Approve and upload**.
 
 Pressing the button is your approval. Nothing is chosen or ticked for you: only Private and
 answers you saved earlier are filled in, and the review statement always starts unticked. If
 anything differs from what was shown, the upload is refused and you check again. Content review
 flags that are still open must be resolved on the Upload package page first. The checks, channel
 reading and background upload are the same as below. Make the video public in YouTube Studio.
+
+### Thumbnail
+
+The **Thumbnail** box on the Upload page makes a vertical picture for the Short.
+
+1. Optionally pick a suggestion (Shocked, Mystery, Funny, Big moment, Clean) or press **Ideas for
+   this Short (AI)**. The choice fills **Your prompt (optional)**, which you can edit or write
+   yourself.
+2. Optionally type a **Headline** (up to 40 characters), choose a **Look** and move **Picture taken
+   at** to the moment you want. The picture is framed like your Short, without captions.
+3. Press a button:
+   - **Make free thumbnail** draws the headline on the frame, on this computer. With a text model
+     connected, it writes any headline you left blank and follows your prompt. Without one, or when
+     it cannot answer, the title is used and the page says so. Your typed headline and chosen look
+     always win. Hindi headlines use a different font from English ones.
+   - **Draw with Gemini (paid)** asks a Google image model to draw a new picture from that frame.
+     It needs your own key from a project with billing in `.env` (`IFTYEDITS_IMAGE_API_KEY`), then
+     a restart. The free Gemini key cannot draw pictures. Every press is billed to that key, and
+     sends the frame, your prompt, the headline and the title to Google. Check the spelling in the
+     result.
+4. Pick one under **Thumbnail to send with the upload**, or **No thumbnail**. **Download** saves a
+   copy. The newest eight and the chosen one are kept per Short.
+
+The chosen picture appears in **Exactly what will be sent** and is part of your approval: if it
+changes afterwards, nothing is uploaded. After the video upload, the studio waits for YouTube to
+process the video (up to about five minutes) and then sets the thumbnail. A refused thumbnail never
+fails the upload; the page says why, and you can set it in YouTube Studio. YouTube allows custom
+thumbnails only on verified channels and limits how many you can set in a day. Sending thumbnails
+has been tested only against a local stand-in, not your real channel.
 
 ### Full checklist: the Upload package page
 

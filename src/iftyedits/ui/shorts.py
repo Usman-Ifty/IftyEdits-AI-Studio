@@ -12,6 +12,7 @@ LAYOUT_LABELS = {
     "full": "Whole picture",
     "crop": "Fill screen",
 }
+VIEW_CHANGE_LABELS = {"crop": "Part of the picture", "full": "Whole picture"}
 PRODUCTION_LAYOUT_LABELS = {
     "auto": "Automatic (best view for each clip)",
     "split": "Speaker on top, game below",

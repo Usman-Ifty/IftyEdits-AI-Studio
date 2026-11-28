@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import replace
+from math import ceil
 from typing import Any
 
 import streamlit as st
 from PIL import Image
 
 from iftyedits.adapters.faces import load_face_detector
-from iftyedits.adapters.short_render import framed_still
+from iftyedits.adapters.short_render import crop_guide, framed_still
 from iftyedits.config import Settings
 from iftyedits.core.captions import CaptionCue, clean_text
 from iftyedits.core.errors import IftyEditsError, ShortConfigError
@@ -23,7 +24,9 @@ from iftyedits.core.shorts import (
     LAYOUT_SPLIT,
     MANUAL_PREFIX,
     MAX_CLIP_S,
+    MAX_VIEW_CHANGES,
     MIN_CLIP_S,
+    MIN_VIEW_CHANGE_S,
     SAFE_BOTTOM,
     SAFE_TOP,
     SPLIT_CAPTION_POSITION,
@@ -32,15 +35,17 @@ from iftyedits.core.shorts import (
     OutputSettings,
     PolishSettings,
     ShortConfig,
+    ViewChange,
     apply_layout,
     compute_crop,
     layout_captions,
+    view_at,
 )
 from iftyedits.pipeline.jobs import JobQueue
-from iftyedits.services.shorts import ShortService, SourceInfo, build_short_service
+from iftyedits.services.shorts import ShortService, build_short_service
 from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.db import open_database
-from iftyedits.storage.shorts import KIND_EXPORT, KIND_PREVIEW, ShortProject, ShortRepository
+from iftyedits.storage.shorts import KIND_EXPORT, KIND_PREVIEW, ShortRepository
 from iftyedits.storage.videos import VideoRepository
 from iftyedits.ui import chrome, notify
 from iftyedits.ui.formatting import human_size
@@ -50,6 +55,7 @@ from iftyedits.ui.shorts import (
     LAYOUT_LABELS,
     QUALITY_LABELS,
     SIZE_LABELS,
+    VIEW_CHANGE_LABELS,
     clock,
     render_row,
 )
@@ -203,6 +209,159 @@ def on_layout() -> None:
         search_facecam()
     style = CaptionStyle(preset=ss.get(k("preset"), "classic"), position=ss.get(k("pos"), 0.68))
     ss[k("pos")] = round(layout_captions(style, layout).position, 2)
+    show_usual_view()
+
+
+NEW_CHANGE_S = 5.0
+"""How long a new view change lasts until the owner sets its end."""
+
+
+def clip_range(ss: Any) -> tuple[float, float]:
+    """Start and end of the Short as the widgets show them."""
+    return (
+        float(ss.get(k("start"), project.config.start_s)),
+        float(ss.get(k("end"), project.config.end_s)),
+    )
+
+
+def show_change(change: dict[str, Any]) -> None:
+    """Move the preview inside this stretch, so an edit to it is seen at once."""
+    ss = st.session_state
+    start, end = clip_range(ss)
+    first = round(max(change["start"] - start, 0.0), 3)
+    last = min(change["end"], end) - start
+    at = ss.get(k("at"))
+    if first < last and (at is None or not first <= at < last):
+        ss[k("at")] = float(min(ceil(first * 2) / 2, round(end - start, 1)))
+
+
+def show_usual_view() -> None:
+    """Move the preview off any view change, so an edit to the usual view is seen at once."""
+    ss = st.session_state
+    start, end = clip_range(ss)
+    changes: list[dict[str, Any]] = ss.get(k("changes"), [])
+
+    def changed(at: float) -> bool:
+        return any(c["start"] <= start + at < c["end"] for c in changes)
+
+    now = ss.get(k("at"), 0.0)
+    if not changed(now):
+        return
+    free = [n / 2 for n in range(int((end - start) * 2) + 1) if not changed(n / 2)]
+    if free:
+        ss[k("at")] = float(min(free, key=lambda t: abs(t - now)))
+
+
+def stored_change(ident: int, change: ViewChange) -> dict[str, Any]:
+    """The widget form of one view change; times stay source-video seconds."""
+    return {
+        "id": ident,
+        "start": change.start_s,
+        "end": change.end_s,
+        "layout": change.layout,
+        "position": round(change.position * 100),
+    }
+
+
+def view_changes_from(ss: Any) -> tuple[ViewChange, ...]:
+    """The view changes shown in the widgets (not yet validated)."""
+    return tuple(
+        ViewChange(c["start"], c["end"], c["layout"], c["position"] / 100)
+        for c in ss.get(k("changes"), [])
+    )
+
+
+def on_change_field(ident: int, field: str) -> None:
+    """Copy one edited widget of a view change into the list."""
+    ss = st.session_state
+    value = ss[k(f"vc-{ident}-{field}")]
+    if field in ("start", "end"):
+        value = round(clip_range(ss)[0] + float(value), 3)
+    for change in ss[k("changes")]:
+        if change["id"] == ident:
+            change[field] = value
+            show_change(change)
+
+
+def on_remove_change(ident: int) -> None:
+    ss = st.session_state
+    ss[k("changes")] = [c for c in ss[k("changes")] if c["id"] != ident]
+
+
+def on_add_change() -> None:
+    """A new view change starting at the previewed moment, or after the change covering it."""
+    ss = st.session_state
+    start, end = clip_range(ss)
+    changes: list[dict[str, Any]] = ss.get(k("changes"), [])
+    first = start + float(ss.get(k("at"), 0.0))
+    for change in sorted(changes, key=lambda c: c["start"]):
+        if change["start"] <= first < change["end"]:
+            first = change["end"]
+    later = [c["start"] for c in changes if c["start"] >= first]
+    last = min([first + NEW_CHANGE_S, end, *later])
+    if last - first < MIN_VIEW_CHANGE_S:
+        _flash("info", "No room here. Move the preview to another moment.")
+        return
+    ident = ss.get(k("next-change"), 0)
+    ss[k("next-change")] = ident + 1
+    added = ViewChange(round(first, 3), round(last, 3), position=ss.get(k("crop"), 50) / 100)
+    ss[k("changes")] = [*changes, stored_change(ident, added)]
+    ss[k("at")] = float(min(round((first - start) * 2) / 2, round(end - start, 1)))
+
+
+def view_change_controls() -> None:
+    """The list of stretches shown differently, each with its time, view and place."""
+    ss = st.session_state
+    st.markdown("**Change the view for part of this Short**")
+    start, end = clip_range(ss)
+    changes: list[dict[str, Any]] = ss.get(k("changes"), [])
+    for change in sorted(changes, key=lambda c: c["start"]):
+        ident = change["id"]
+        names = {f: k(f"vc-{ident}-{f}") for f in ("start", "end", "layout", "position")}
+        # times are shown from the start of the Short, which may have moved since the last run
+        ss[names["start"]] = round(change["start"] - start, 1)
+        ss[names["end"]] = round(change["end"] - start, 1)
+        ss[names["layout"]] = change["layout"]
+        ss[names["position"]] = change["position"]
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([1, 1, 2])
+            for column, field, label in ((c1, "start", "From (s)"), (c2, "end", "To (s)")):
+                column.number_input(
+                    label,
+                    step=0.5,
+                    format="%.1f",
+                    key=names[field],
+                    on_change=on_change_field,
+                    args=(ident, field),
+                )
+            c3.selectbox(
+                "Show",
+                list(VIEW_CHANGE_LABELS),
+                format_func=VIEW_CHANGE_LABELS.__getitem__,
+                key=names["layout"],
+                on_change=on_change_field,
+                args=(ident, "layout"),
+            )
+            if change["layout"] == LAYOUT_CROP:
+                st.slider(
+                    "Move left or right",
+                    0,
+                    100,
+                    key=names["position"],
+                    on_change=on_change_field,
+                    args=(ident, "position"),
+                )
+            if change["end"] <= start or change["start"] >= end:
+                st.caption("Outside this Short, so it changes nothing.")
+            st.button(
+                "Remove", key=k(f"vc-{ident}-remove"), on_click=on_remove_change, args=(ident,)
+            )
+    st.button(
+        "Change the view from the preview time",
+        key=k("vc-add"),
+        on_click=on_add_change,
+        disabled=len(changes) >= MAX_VIEW_CHANGES,
+    )
 
 
 def load_widgets(config: ShortConfig) -> None:
@@ -214,6 +373,10 @@ def load_widgets(config: ShortConfig) -> None:
     st.session_state[k("path")] = [list(p) for p in config.crop_path]
     st.session_state[k("path-anchor")] = _anchor_of(st.session_state)
     st.session_state[k("layout")] = config.layout
+    st.session_state[k("changes")] = [
+        stored_change(index, change) for index, change in enumerate(config.view_changes)
+    ]
+    st.session_state[k("next-change")] = len(config.view_changes)
     set_facecam(config.facecam, config.facecam_reach, config.side_cam)
     c = config.captions
     st.session_state[k("cap-on")] = c.enabled
@@ -298,6 +461,7 @@ def on_reset_frame() -> None:
     """Centre the crop (and drop any moving path)."""
     st.session_state[k("crop")] = 50
     st.session_state[k("path")] = []
+    show_usual_view()
 
 
 def on_reset_captions() -> None:
@@ -375,10 +539,11 @@ with left:
                             )
                             st.session_state[k("path-anchor")] = _anchor_of(st.session_state)
                         notify.info(found.note)
-            st.slider("Left to right", 0, 100, key=k("crop"))
+            st.slider("Left to right", 0, 100, key=k("crop"), on_change=show_usual_view)
             if active_path(st.session_state):
                 st.caption("Moving with the speaker")
             st.button("Center", on_click=on_reset_frame, key=k("rf"))
+        view_change_controls()
 
     with t_caps:
         st.checkbox("Show captions", key=k("cap-on"))
@@ -455,6 +620,22 @@ with left:
         st.button("Reset everything", on_click=on_reset_all, key=k("ra"))
 
 
+def comparable(config: ShortConfig) -> str:
+    """Settings rounded the way the widgets show them, to tell whether a video is out of date."""
+    captions = replace(
+        config.captions,
+        position=round(config.captions.position, 2),
+        width_fraction=round(config.captions.width_fraction, 2),
+    )
+    return replace(
+        config,
+        start_s=round(config.start_s, 1),
+        end_s=round(config.end_s, 1),
+        crop_position=round(config.crop_position * 100) / 100,
+        captions=captions,
+    ).to_json()
+
+
 def collect() -> ShortConfig:
     """Settings as currently shown in the widgets (not yet validated).
 
@@ -523,6 +704,7 @@ def collect() -> ShortConfig:
         facecam_reach=g("reach", None) if split else None,
         side_cam=g("side", None) if split else None,
         caption_language=g("lang", CAPTIONS_SPOKEN),
+        view_changes=view_changes_from(ss),
     )
 
 
@@ -569,27 +751,29 @@ with t_caps, st.expander(f"Fix caption words ({len(segments)} lines)"):
 
 # ----------------------------------------------------------------------------- preview
 
-with right:
+with right, st.container(key="live-preview"):
     if problem:
         notify.error_once(problem)
     else:
         try:
-            at = st.slider(
-                "Preview at (s)",
-                0.0,
-                float(round(config.duration_s, 1)),
-                min(1.5, config.duration_s / 2),
-                step=0.5,
-                key=k("at"),
-            )
+            longest = float(round(config.duration_s, 1))
+            # seeded here, not with a default value, because editing the view moves it
+            shown = st.session_state.get(k("at"), min(1.5, config.duration_s / 2))
+            st.session_state[k("at")] = float(min(shown, longest))
+            heading = st.empty()
+            picture = st.container(key="live-shot")
+            at = st.slider("Preview at (s)", 0.0, longest, step=0.5, key=k("at"))
             with closing(open_database(settings.db_path)) as conn:
                 still_path = _service(conn).still(video.id, config.start_s + at)
             frame = Image.open(still_path)
-            geometry = compute_crop(
-                info.width,
-                info.height,
-                position_at(config.crop_path, at) if config.crop_path else config.crop_position,
-            )
+            changed = view_at(config, at)
+            if changed is not None and changed.layout == LAYOUT_CROP:
+                position = changed.position
+            elif config.crop_path:
+                position = position_at(config.crop_path, at)
+            else:
+                position = config.crop_position
+            geometry = compute_crop(info.width, info.height, position)
             active = next((c for c in cues if c.start_s <= at < c.end_s), None)
             if active is None and cues:
                 active = min(cues, key=lambda c: abs(c.start_s - at))
@@ -598,19 +782,27 @@ with right:
                 word = next(
                     (i for i, w in enumerate(active.words) if w.start_s <= at < w.end_s), None
                 )
+            layout = changed.layout if changed else config.layout
             shot = framed_still(
                 frame,
                 geometry,
                 active,
                 config.captions,
                 active_word=word,
-                layout=config.layout,
+                layout=layout,
                 facecam=config.facecam,
                 reach=config.facecam_reach,
                 side=config.side_cam,
             )
-            _, middle, _ = st.columns([1, 5, 1])
-            middle.image(shot, width="stretch")
+            what = "changed view" if changed else "usual view"
+            heading.markdown(f"**Live preview** · {at:.1f}s · {what}")
+            picture.image(shot, width="stretch")
+            if layout == LAYOUT_CROP and not geometry.is_full_frame:
+                st.image(
+                    crop_guide(frame, geometry),
+                    caption="The yellow box is the part shown at this time.",
+                    width="stretch",
+                )
             if waiting:
                 st.caption("English captions appear after export.")
             elif config.captions.enabled and not cues:
@@ -656,7 +848,7 @@ if a3.button("Save", key=k("save"), disabled=bool(problem), width="stretch"):
 
 
 @st.fragment(run_every=2)
-def render_status(project_id: int, current: ShortProject, source: SourceInfo) -> None:
+def render_status(project_id: int, shown_settings: str) -> None:
     """Progress, results and errors of this Short's renders; refreshed every two seconds."""
     with closing(open_database(settings.db_path)) as conn:
         service = _service(conn)
@@ -682,7 +874,7 @@ def render_status(project_id: int, current: ShortProject, source: SourceInfo) ->
                 with closing(open_database(settings.db_path)) as conn:
                     stopped = _service(conn).cancel_render(render.id)
                 notify.info("Cancelling." if stopped else "Already finished.")
-    for kind_name, heading in ((KIND_EXPORT, "Your Short"), (KIND_PREVIEW, "Preview video")):
+    for kind_name, heading in ((KIND_PREVIEW, "Preview video"), (KIND_EXPORT, "Your Short")):
         done = next(
             (
                 r
@@ -701,13 +893,18 @@ def render_status(project_id: int, current: ShortProject, source: SourceInfo) ->
             _, middle, _ = st.columns([1, 1, 1])  # a 9:16 video at full width is too tall
             middle.markdown(f"**{heading}**")
             middle.video(str(done.output_path))
+            if comparable(done.config) != shown_settings:
+                middle.caption(
+                    ":material/history: Made with earlier settings. "
+                    + ("Press Export Short" if kind_name == KIND_EXPORT else "Press Preview video")
+                    + " to update it."
+                )
             middle.caption(
                 f"{done.duration_s or 0:.0f}s, {human_size(done.size_bytes or 0)}  \n"
                 f"`{done.output_path.name}`"
             )
     with st.expander("History"):
         st.dataframe([render_row(r) for r in renders], hide_index=True, width="stretch")
-    del current, source
 
 
-render_status(pid, project, info)
+render_status(pid, comparable(config))

@@ -982,3 +982,39 @@ model does not.
 **Trade-offs.** Lite models are smaller, so text quality can drop; the label shows which model
 answered. The memory of used-up models lasts only as long as the app process. Reading the daily
 limit depends on the shape of Google's error body; other services fall back to the plain retry.
+
+## D57 — A different view for part of a Short (2026-11-29)
+
+**Context.** A Short had one view from start to end. In a landscape source the interesting part
+moves, and the owner asked to choose where the screen looks during a chosen stretch, after the
+Short was made.
+
+**Decision.** `ShortConfig.view_changes` holds up to 20 non-overlapping stretches, each showing a
+window at a chosen left-to-right place or the whole picture. Times are source-video seconds. The
+renderer adds one copy of the source per kind of change and overlays it on the usual view only
+during those stretches, so every usual view takes the same changes. Settings without changes are
+stored and hashed as before. Automatic framing leaves a Short with changes alone.
+
+**Trade-offs.** Switches are cuts, not glides. There is no zoom, no up-and-down movement for a
+landscape source and no moving the face camera panel alone. Each extra copy makes the render do
+more work.
+
+## D58 — Thumbnails made on the Upload page and sent with the upload (2026-11-29)
+
+**Context.** The owner asked for a Gemini-generated thumbnail while uploading, with an optional
+prompt and suggestions. The free Gemini key answers image requests with a limit of 0. This
+supersedes the earlier rule not to add thumbnail upload, for thumbnails only; the owner chose
+"Both" makers and "Send with upload".
+
+**Decision.** The free maker draws a headline on a frame of the Short with Pillow, with the words
+chosen by the configured text model. The paid maker calls Gemini's Interactions API with a separate
+key (`IFTYEDITS_IMAGE_API_KEY`), one request per button press and no retries. Files live in
+`data/derived/thumbnails/p<id>/`. The chosen file's name, size and SHA-256 are part of the approved
+upload details only when there is one, so earlier approvals stay valid. `thumbnails.set` runs after
+the upload is recorded and processing has finished; its failure is a note, not a failed upload.
+
+**Alternatives.** A local image model needs a large download and was not approved. Using the free
+text key for images does not work. Sending the thumbnail before processing finishes risks a refusal.
+
+**Trade-offs.** Free designs use five fixed looks and no cut-outs. The upload job can wait up to
+about five minutes after the video is sent. Paid usage is not counted in Settings.

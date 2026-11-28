@@ -83,6 +83,24 @@ Tried against the live service on 2026-11-28 with made-up sample text: `gemini-3
 `gemini-3.5-flash-lite` wrote subtitles, ranked clips and drafted upload text; `gemini-3.8-flash`
 answered 503 or timed out. Quality on a real video has not been judged.
 
+## Paid Gemini thumbnail pictures
+
+Optional, and separate from the writing model above. Gemini image models are not part of the free
+tier: on 2026-11-29 the free key was answered 429 with a limit of 0 for three image models.
+
+1. In Google AI Studio, create a key in a project with billing turned on. This costs money.
+2. Add `IFTYEDITS_IMAGE_API_KEY=your-key` to `.env` and restart.
+
+Each press of **Draw with Gemini (paid)** on the Upload page makes one request to
+`IFTYEDITS_IMAGE_MODEL` (default `gemini-nano-banana-2.1`); nothing is retried and no other action
+uses this key. The request holds one frame of the Short, your prompt, the headline and the title.
+Check the current price on Google's pricing page. These requests are not counted in Settings usage.
+The client follows <https://ai.google.dev/gemini-api/docs/image-generation> and has been tested
+only against a local stand-in, never against a paid key.
+
+The free thumbnail needs no image key. It asks the writing model for a headline and look, sending
+the title, your prompt and the transcript of the Short, and counts as `thumbnail` in usage.
+
 ## Set up the local model (Ollama)
 
 Install Ollama yourself and pull a model; the studio never installs or downloads one. Then set

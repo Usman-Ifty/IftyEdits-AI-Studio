@@ -46,6 +46,16 @@ def test_migrations_apply_and_are_idempotent(conn: sqlite3.Connection) -> None:
     assert {"videos", "video_sources", "media_streams", "jobs", "workers"} <= tables
 
 
+def test_a_migration_another_connection_just_applied_is_not_an_error(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    latest = len(db.available_migrations())
+    real = db.schema_version
+    stale = [latest - 1]  # read before the other connection committed
+    monkeypatch.setattr(db, "schema_version", lambda c: stale.pop() if stale else real(c))
+    assert db.migrate(conn) == latest
+
+
 def test_upgrade_from_v1_preserves_data(tmp_path: Path) -> None:
     conn = db.connect(tmp_path / "old.sqlite")
     number, _, sql = db.available_migrations()[0]

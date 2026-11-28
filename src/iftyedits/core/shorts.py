@@ -74,6 +74,10 @@ MIN_FACECAM_SIDE = 0.05
 SPLIT_CAPTION_POSITION = 0.5
 """Caption centre in the split layout: just under the seam, clear of the face and of the
 middle of the game picture, where the player usually is."""
+VIEW_CHANGE_LAYOUTS = (LAYOUT_CROP, LAYOUT_FULL)
+"""Views a stretch of a Short can switch to: another window of the picture, or all of it."""
+MAX_VIEW_CHANGES = 20
+MIN_VIEW_CHANGE_S = 0.5
 CAPTIONS_SPOKEN = "spoken"
 CAPTIONS_ENGLISH = "english"
 CAPTION_LANGUAGES = (CAPTIONS_SPOKEN, CAPTIONS_ENGLISH)
@@ -604,6 +608,20 @@ class OutputSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class ViewChange:
+    """A stretch of a Short that is shown differently from the rest of it.
+
+    Times are source-video seconds, so a change stays on the same moment when the start of the
+    Short moves. ``position`` is the left-to-right place of the window of the ``"crop"`` view.
+    """
+
+    start_s: float
+    end_s: float
+    layout: str = LAYOUT_CROP
+    position: float = 0.5
+
+
+@dataclass(frozen=True, slots=True)
 class ShortConfig:
     """Everything that decides how one Short looks. Times are source-video seconds."""
 
@@ -629,6 +647,8 @@ class ShortConfig:
     """Another person's camera, left out of the game window when most of the width stays."""
     caption_language: str = CAPTIONS_SPOKEN
     """``"spoken"`` captions use the transcript; ``"english"`` ones are translated locally."""
+    view_changes: tuple[ViewChange, ...] = ()
+    """Stretches the owner shows differently, in time order and never overlapping."""
 
     @property
     def duration_s(self) -> float:
@@ -672,6 +692,7 @@ class ShortConfig:
             facecam=facecam,
             facecam_reach=_clean_facecam(self.facecam_reach),
             side_cam=_clean_facecam(self.side_cam),
+            view_changes=_clean_view_changes(self.view_changes, start),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -703,6 +724,8 @@ class ShortConfig:
             data["side_cam"] = list(self.side_cam)
         if self.caption_language == CAPTIONS_SPOKEN:
             data.pop("caption_language", None)
+        if not self.view_changes:
+            data.pop("view_changes", None)
         return data
 
     def to_json(self) -> str:
@@ -728,6 +751,15 @@ class ShortConfig:
                 facecam_reach=_read_facecam(data.get("facecam_reach")),
                 side_cam=_read_facecam(data.get("side_cam")),
                 caption_language=str(data.get("caption_language", CAPTIONS_SPOKEN)),
+                view_changes=tuple(
+                    ViewChange(
+                        float(change["start_s"]),
+                        float(change["end_s"]),
+                        str(change.get("layout", LAYOUT_CROP)),
+                        float(change.get("position", 0.5)),
+                    )
+                    for change in data.get("view_changes", ())
+                ),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ShortConfigError(f"Stored Short settings are unreadable: {exc}") from exc
@@ -767,6 +799,63 @@ def _clean_path(
             raise ShortConfigError("Moving crop keyframes must go forward in time")
         clean.append((round(t, 3), round(_clamp(p, 0.0, 1.0), 4)))
     return tuple(clean)
+
+
+def _clean_view_changes(
+    changes: tuple[ViewChange, ...], clip_start_s: float
+) -> tuple[ViewChange, ...]:
+    """Validated view changes in time order. Messages give times as seconds of the Short.
+
+    A change that now lies outside the clip is kept: it has no effect until the clip covers it
+    again.
+    """
+    if len(changes) > MAX_VIEW_CHANGES:
+        raise ShortConfigError(f"A Short can have at most {MAX_VIEW_CHANGES} view changes")
+
+    def at(t: float) -> str:
+        return f"{t - clip_start_s:.1f}s"
+
+    clean: list[ViewChange] = []
+    for change in sorted(changes, key=lambda c: (c.start_s, c.end_s)):
+        if not all(math.isfinite(v) for v in (change.start_s, change.end_s, change.position)):
+            raise ShortConfigError("View change times and positions must be numbers")
+        start, end = round(change.start_s, 3), round(change.end_s, 3)
+        if start < 0:
+            raise ShortConfigError("A view change cannot start before the video does")
+        if end - start < MIN_VIEW_CHANGE_S - 0.001:
+            raise ShortConfigError(
+                f"The view change from {at(start)} to {at(end)} must end at least "
+                f"{MIN_VIEW_CHANGE_S:g}s after it starts"
+            )
+        if change.layout not in VIEW_CHANGE_LAYOUTS:
+            raise ShortConfigError(f"Unknown view {change.layout!r}")
+        if clean and start < clean[-1].end_s - 0.001:
+            raise ShortConfigError(
+                f"Two view changes overlap: {at(clean[-1].start_s)} to {at(clean[-1].end_s)} "
+                f"and {at(start)} to {at(end)}"
+            )
+        position = round(_clamp(change.position, 0.0, 1.0), 4)
+        clean.append(ViewChange(start, end, change.layout, position))
+    return tuple(clean)
+
+
+def visible_changes(config: ShortConfig) -> list[tuple[float, float, ViewChange]]:
+    """``(from, to, change)`` in seconds of the Short, for the changes the clip covers."""
+    found = []
+    for change in config.view_changes:
+        first = max(0.0, change.start_s - config.start_s)
+        last = min(config.duration_s, change.end_s - config.start_s)
+        if last - first > 0.001:
+            found.append((round(first, 3), round(last, 3), change))
+    return found
+
+
+def view_at(config: ShortConfig, at_s: float) -> ViewChange | None:
+    """The change in effect ``at_s`` seconds into the Short, or None for the usual view."""
+    for first, last, change in visible_changes(config):
+        if first <= at_s < last or (at_s >= last >= config.duration_s - 0.001):
+            return change
+    return None
 
 
 def _check_layout(layout: str) -> str:
