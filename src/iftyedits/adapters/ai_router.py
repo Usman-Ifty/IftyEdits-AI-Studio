@@ -24,7 +24,12 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from iftyedits.adapters.claude import AnthropicModel
-from iftyedits.adapters.llm import OpenAICompatibleModel, endpoint_host, is_local
+from iftyedits.adapters.llm import (
+    OpenAICompatibleModel,
+    build_model,
+    endpoint_host,
+    is_local,
+)
 from iftyedits.config import Settings
 from iftyedits.core import usage as us
 from iftyedits.core.errors import LlmBudgetError, LlmError, LlmFormatError, LlmUnavailableError
@@ -201,7 +206,6 @@ class RoutedModel:
                 if provider == us.PROVIDER_OLLAMA
                 else "Claude is not configured."
             )
-        label = f"{provider}:{model.name}"
         ok, note = False, ""
         try:
             reply = model.complete(system, user, max_tokens=max_tokens)
@@ -212,7 +216,7 @@ class RoutedModel:
         finally:
             self._record(provider, model, ok, note)
         self.last_provider = provider
-        self._label = label
+        self._label = f"{provider}:{model.name}"  # a fallback model may have answered
         return reply
 
     def _record(self, provider: str, model: TextModel, ok: bool, note: str) -> None:
@@ -266,13 +270,7 @@ def build_text_model(
         )
     ollama: TextModel | None = None
     if config.mode in (us.MODE_OLLAMA, us.MODE_HYBRID) and ollama_ready(settings) is None:
-        ollama = OpenAICompatibleModel(
-            settings.llm_base_url,
-            settings.llm_model.strip(),
-            settings.llm_api_key.get_secret_value(),
-            settings.llm_timeout_s,
-            max_retries=settings.ai_max_retries,
-        )
+        ollama = build_model(settings)
     if claude is None and ollama is None:
         return None
     return RoutedModel(config, claude, problem, ollama, repo)

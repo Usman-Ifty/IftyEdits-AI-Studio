@@ -55,6 +55,7 @@ Gemini is reached through its OpenAI-compatible address, so it uses the "local m
    IFTYEDITS_LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
    IFTYEDITS_LLM_MODEL=gemini-3.6-flash
    IFTYEDITS_LLM_API_KEY=your-key
+   IFTYEDITS_LLM_FALLBACK_MODELS=gemini-3.5-flash-lite,gemini-3.1-flash-lite
    ```
 
 3. Restart the app. In Settings → AI writing and review the model shows as **Online model**.
@@ -62,10 +63,22 @@ Gemini is reached through its OpenAI-compatible address, so it uses the "local m
 
 Privacy: on the free tier Google's terms (effective 2026-03-23) say submitted content and replies
 are used to improve its products and may be read by human reviewers. Different terms apply in the
-EEA, the UK and Switzerland. Rate limits are shown in Google AI Studio and can change. A request
-answered with 429 or 503 is retried up to `IFTYEDITS_AI_MAX_RETRIES` times, waiting 20 s and then
-40 s (or what the service asks, at most 60 s). If it still fails, clips keep the studio's own
-ranking and subtitles are translated on this Mac. Results are labelled `ollama:gemini-3.6-flash`.
+EEA, the UK and Switzerland. Rate limits are shown in Google AI Studio and can change; on
+2026-11-28 the free tier answered `gemini-3.6-flash` with a limit of 20 requests a day.
+
+A request answered with 429 or 503 is retried up to `IFTYEDITS_AI_MAX_RETRIES` times, waiting
+20 s and then 40 s (or what the service asks, at most 60 s). A 429 that names a per-day limit is
+not retried; the message says when the limit resets.
+
+With `IFTYEDITS_LLM_FALLBACK_MODELS` set, a model that is out of its daily limit, still rate
+limited or busy (HTTP 500, 502, 503, 504) is passed over and the next one is asked. A model whose
+day is used up is not asked again until its reset (or the app restarts). A wrong key or an
+unusable answer from the first model does not switch. Each model has its own limit; those of the
+lite models have not been checked. Lite models are smaller, so their titles may be weaker.
+
+If no model answers, clips keep the studio's own ranking and subtitles are translated on this
+Mac. Results are labelled with the model that answered, for example
+`ollama:gemini-3.5-flash-lite`.
 Tried against the live service on 2026-11-28 with made-up sample text: `gemini-3.6-flash` and
 `gemini-3.5-flash-lite` wrote subtitles, ranked clips and drafted upload text; `gemini-3.8-flash`
 answered 503 or timed out. Quality on a real video has not been judged.

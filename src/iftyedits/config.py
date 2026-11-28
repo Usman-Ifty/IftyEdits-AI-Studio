@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://127.0.0.1:11434/v1"
     llm_model: str = ""
     llm_api_key: SecretStr = SecretStr("")
+    llm_fallback_models: str = ""
+    """Comma-separated models of the same service, asked in order when ``llm_model`` is out of
+    its allowance, rate limited or busy."""
     llm_timeout_s: float = Field(default=180.0, gt=0, le=3600)
     llm_max_transcript_chars: int = Field(default=12000, ge=500, le=200000)
     # Phase 6.10: Claude (Anthropic Messages API) and provider choice. The key is read from the

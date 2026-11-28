@@ -237,6 +237,7 @@ Relative paths resolve against `IFTYEDITS_HOME`, or the current directory if uns
 | `IFTYEDITS_LLM_MODEL` | empty | Model name for AI writing and review; empty turns AI off |
 | `IFTYEDITS_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible endpoint (default local Ollama) |
 | `IFTYEDITS_LLM_API_KEY` | empty | Optional bearer key (needed for Gemini), never shown or logged |
+| `IFTYEDITS_LLM_FALLBACK_MODELS` | empty | Comma-separated models asked in order when `IFTYEDITS_LLM_MODEL` is out of its daily limit, rate limited or busy |
 | `IFTYEDITS_LLM_TIMEOUT_S` | `180` | Per-request time limit |
 | `IFTYEDITS_LLM_MAX_TRANSCRIPT_CHARS` | `12000` | Transcript characters sent per request |
 

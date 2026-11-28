@@ -18,7 +18,7 @@ from iftyedits.core import metadata as md
 from iftyedits.core import prompts
 from iftyedits.core import usage as us
 from iftyedits.core.clip_models import ClipCandidate
-from iftyedits.core.errors import LlmError, LlmFormatError, LlmRateLimitError
+from iftyedits.core.errors import LlmError, LlmFormatError, LlmQuotaError, LlmRateLimitError
 from iftyedits.core.models import StoredSegment, TranscriptSegment
 from iftyedits.core.protocols import TextModel
 from iftyedits.storage.originals import assert_safe_output_path
@@ -41,12 +41,14 @@ Wait = Callable[[float], None]
 def _patiently(model: TextModel, system: str, prompt: str, wait: Wait | None) -> str:
     """``model.complete``, waiting and asking again while the service is rate limiting.
 
-    Without ``wait`` the first refusal is final.
+    Without ``wait`` the first refusal is final, and so is a used-up daily allowance.
     """
     waits = iter(RATE_WAITS_S if wait is not None else ())
     while True:
         try:
             return model.complete(system, prompt, max_tokens=MAX_OUTPUT_TOKENS)
+        except LlmQuotaError:
+            raise
         except LlmRateLimitError:
             seconds = next(waits, None)
             if seconds is None or wait is None:

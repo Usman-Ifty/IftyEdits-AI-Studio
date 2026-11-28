@@ -123,6 +123,8 @@ def _ai_panel(conn: sqlite3.Connection) -> None:
             unsafe_allow_html=True,
         )
         st.caption(f"Model: {settings.llm_model or '(not set)'}")
+        if settings.llm_model and settings.llm_fallback_models.strip():
+            st.caption(f"If it cannot answer: {settings.llm_fallback_models}")
         st.caption(f"Endpoint: {endpoint_host(settings.llm_base_url)}")
         if not LOCAL:
             st.warning("This endpoint is not on your computer.")

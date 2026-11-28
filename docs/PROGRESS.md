@@ -1024,3 +1024,12 @@ of the library with AI off: one 90 s 1080x1920 Short with speaker, game and capt
 **Not verified:** fetching a section or resuming a download from real YouTube, the waits against
 the real AI service, the replay graph on a real video, and the moment box's final button on the
 real library.
+
+## Fallback AI models (2026-11-29)
+
+The free daily limit of `gemini-3.6-flash` (20 requests) had stopped AI upload text. Fallback
+models and a reset-time message were added (D56).
+
+Full suite with FFmpeg: 1793 passed, 1 skipped; Ruff, format and mypy clean. Against the real service the used-up model was passed over and `gemini-3.5-flash-lite` wrote
+upload text for 7 Shorts. **Not verified:** the daily limits of the two lite models, the second
+fallback, and the quality of the lite text (not reviewed by the owner).

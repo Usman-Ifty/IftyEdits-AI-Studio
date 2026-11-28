@@ -133,7 +133,7 @@ With an AI model connected, it ranks the moments. For videos downloaded from now
 most-replayed graph (when the video has one) is also given to the model, and it counts in the
 app's own scoring. If the model is busy, the app waits up to three and a half minutes and asks
 again; if it still cannot answer, Home says so and the app's own scoring picks. Paste the link
-again later for AI picks. No score can promise views.
+again later for AI picks. No score can promise views. A used-up daily limit is not waited for.
 
 **Long videos and streams.** Above one hour, only up to 16 parts of 150 seconds are downloaded:
 the ones YouTube marks as most replayed, or the loudest ones when there is no replay graph (the
@@ -555,7 +555,10 @@ choices and confirmations, then the final confirm), **Package** (save JSON or TX
 
 AI is off until you set up a local model or a Claude API key (Settings → AI writing and review
 shows how and lets you choose Local, Claude or Hybrid, with monthly limits and usage). Without
-it you write everything yourself. Each result shows which provider wrote it. The studio never uploads. "Ready for upload (you confirmed)" only means
+it you write everything yourself. Each result shows which provider wrote it. A free online
+service has a daily limit: with fallback models set (`IFTYEDITS_LLM_FALLBACK_MODELS`, see
+[AI_PROVIDERS.md](AI_PROVIDERS.md)) the next model writes instead; when all are used up, the
+message says when the limit resets. The studio never uploads. "Ready for upload (you confirmed)" only means
 you finished the checklist; it is not legal or policy clearance. Details: [PUBLISHING.md](PUBLISHING.md).
 
 ## Uploading to YouTube (optional, Phase 7)

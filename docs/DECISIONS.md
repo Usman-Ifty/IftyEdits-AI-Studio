@@ -966,3 +966,19 @@ Joining a new section into the stored original would modify an original.
 **Trade-offs.** Word search finds only speech that was transcribed. A requested stretch across two
 downloaded parts is fetched again as a section. Waiting can add minutes to a run and cannot help
 when a daily quota is used up. Videos downloaded earlier have no replay graph.
+
+## D56 — Fallback models for a used-up free limit (2026-11-29)
+
+**Context.** The free tier of `gemini-3.6-flash` answered HTTP 429 with a per-day quota of 20
+requests, so AI titles and upload text stopped until the next day. The app waited and retried as
+if the limit would pass in a minute.
+
+**Decision.** `IFTYEDITS_LLM_FALLBACK_MODELS` lists models of the same endpoint to ask in order
+(the owner chose automatic fallback). A 429 whose body names a `PerDay` quota raises
+`LlmQuotaError` at once, with the reset time from `retryDelay`; nothing waits for it. Rate limits
+and server errors also move on to the next model. A bad key or unusable answer from the first
+model does not.
+
+**Trade-offs.** Lite models are smaller, so text quality can drop; the label shows which model
+answered. The memory of used-up models lasts only as long as the app process. Reading the daily
+limit depends on the shape of Google's error body; other services fall back to the plain retry.

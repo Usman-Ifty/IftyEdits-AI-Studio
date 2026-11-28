@@ -126,6 +126,18 @@ class LlmRateLimitError(LlmError):
     """The language model endpoint asked us to slow down."""
 
 
+class LlmQuotaError(LlmRateLimitError):
+    """The service's daily allowance is used up, so waiting a few minutes cannot help."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+class LlmBusyError(LlmError):
+    """The language model service has a problem of its own for the moment."""
+
+
 class LlmBudgetError(LlmError):
     """A hard monthly Claude limit has been reached, so no further Claude call is made."""
 
