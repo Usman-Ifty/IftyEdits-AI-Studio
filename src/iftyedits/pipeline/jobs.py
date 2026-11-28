@@ -181,7 +181,8 @@ class JobQueue:
     ) -> tuple[int, bool]:
         """Queue the whole pipeline for a canonical URL or a stored video.
 
-        Returns ``(job_id, created)``; an active production of the same input is reused.
+        Returns ``(job_id, created)``; an active production of the same input that was asked
+        for the same moments is reused.
         """
         if (url is None) == (video_id is None):
             raise ValueError("Give either a url or a video_id")
@@ -192,7 +193,10 @@ class JobQueue:
                 )
             else:
                 existing = self._active(PRODUCE_VIDEO, "video_id", int(video_id or 0))
-            if existing is not None:
+            if existing is not None and self._moments_of(existing) == (
+                list(options.get("wanted") or []),
+                bool(options.get("only_wanted")),
+            ):
                 return existing, False
             payload: dict[str, Any] = {"options": options}
             if url is not None:
@@ -200,6 +204,12 @@ class JobQueue:
             else:
                 payload["video_id"] = video_id
             return self._insert(PRODUCE_VIDEO, payload), True
+
+    def _moments_of(self, job_id: int) -> tuple[list[str], bool]:
+        """The requested moments of a queued or running job (none for a plain fetch)."""
+        row = self.conn.execute("SELECT payload FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        options = (json.loads(row["payload"]) if row else {}).get("options") or {}
+        return list(options.get("wanted") or []), bool(options.get("only_wanted"))
 
     def enqueue_short_render(self, render_id: int, video_id: int) -> tuple[int, bool]:
         """Queue a Short preview or export; reuses an active job for the same render row.

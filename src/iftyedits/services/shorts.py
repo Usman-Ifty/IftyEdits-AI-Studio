@@ -93,9 +93,11 @@ from iftyedits.core.protocols import (
 )
 from iftyedits.core.shorts import (
     CAPTIONS_ENGLISH,
+    MANUAL_PREFIX,
     MIN_FACECAM_SIDE,
     ShortConfig,
     compute_crop,
+    validate_range,
 )
 from iftyedits.pipeline.jobs import JobQueue
 from iftyedits.services.ai_clips import SubtitleWriter
@@ -405,6 +407,19 @@ class ShortService:
         return self.shorts.create_project(
             video_id, candidate_key, candidate.title, candidate.start_s, candidate.end_s, config
         )
+
+    def create_manual(
+        self, video_id: int, start_s: float, end_s: float, title: str
+    ) -> ShortProject:
+        """The Short for a moment the owner chose; the same range gives the same Short."""
+        info = self.source_info(video_id)
+        start, end = validate_range(start_s, min(end_s, info.duration_s), info.duration_s)
+        key = f"{MANUAL_PREFIX}{round(start * 10)}-{round(end * 10)}"
+        existing = self.shorts.find_project(video_id, key)
+        if existing is not None:
+            return existing
+        config = ShortConfig(start_s=start, end_s=end).validate(info.duration_s)
+        return self.shorts.create_project(video_id, key, title, start, end, config)
 
     def project(self, project_id: int) -> ShortProject:
         """A project by id."""

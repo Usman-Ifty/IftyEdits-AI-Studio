@@ -217,7 +217,12 @@ def test_downloaded_parts_are_joined_into_one_file(
     assert downloader._duration(joined) == pytest.approx(4.0, abs=0.3)
     assert parts[1].start_s == pytest.approx(parts[0].end_s)
     assert parts[1].source_start_s == 50.0
-    assert not list((tmp_path / "d").glob("part*.mp4"))
+    # the parts stay until the joined file is stored, so another try fetches nothing again
+    assert len(list((tmp_path / "d").glob("part-*.mp4"))) == 2
+    again, kept = downloader.download_parts(
+        VideoUrl("youtube", "abcdefghijk"), tmp_path / "d", [(10.0, 12.0), (50.0, 52.0)]
+    )
+    assert len(asked) == 2 and again == joined and kept == parts
 
 
 @pytest.mark.ffmpeg

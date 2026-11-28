@@ -21,6 +21,8 @@ from iftyedits.core.errors import ShortConfigError
 TARGET_ASPECT = (9, 16)
 MIN_CLIP_S = 3.0
 MAX_CLIP_S = 180.0
+MANUAL_PREFIX = "manual-"
+"""Start of the key of a Short made from a moment the owner chose, not from a suggestion."""
 FRAME_RATE = 30
 CONFIG_VERSION = 1
 

@@ -4,6 +4,10 @@ The download goes to a private folder under ``data/staging/`` and is imported th
 normal ingest path (hashing, vault copy, probe), so a URL video is an ordinary original
 afterwards. Pasting the same link again, or a link whose bytes match an existing original,
 reuses what is stored instead of keeping two copies.
+
+A download that fails keeps what it already fetched, and the next try for the same link
+continues from there; cancelling one removes it. A single moment outside the parts of a long
+video can be fetched on its own; it is stored as a second original of the same link.
 """
 
 from __future__ import annotations
@@ -12,20 +16,27 @@ import logging
 import re
 import shutil
 import threading
-import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from iftyedits.adapters.audio_levels import loudness_envelope
 from iftyedits.adapters.ffmpeg import FFmpeg
 from iftyedits.config import Settings
 from iftyedits.core.errors import JobCancelledError, SourceDownloadError
-from iftyedits.core.highlights import Part, loudness_curve, pick_windows
+from iftyedits.core.highlights import (
+    Part,
+    file_range,
+    heat_rows,
+    loudness_curve,
+    merge_windows,
+    pick_windows,
+)
 from iftyedits.core.models import ImportOutcome, Video
 from iftyedits.core.protocols import HighlightDownloader, SourceDownloader
 from iftyedits.core.sources import SourceMetadata, VideoUrl, parse_video_url
-from iftyedits.services.highlights import save_parts
+from iftyedits.core.wanted import clock
+from iftyedits.services.highlights import load_parts, save_parts
 from iftyedits.services.ingest import IngestService
 from iftyedits.storage.video_urls import VideoUrlRepository
 from iftyedits.storage.videos import VideoRepository
@@ -35,6 +46,8 @@ logger = logging.getLogger(__name__)
 Progress = Callable[[float, str], None]
 DOWNLOAD_SHARE = 0.9
 """Share of the progress bar for the download; the rest is hashing and storing."""
+SECTION_PAD_S = 15.0
+"""Extra video fetched around a requested moment, so its start and end can still be moved."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +93,13 @@ class UrlIngestService:
         *,
         progress: Progress | None = None,
         cancel: threading.Event | None = None,
+        include: Sequence[tuple[float, float]] = (),
     ) -> UrlImport:
-        """Import the video behind ``text``. Raises domain errors with readable messages."""
+        """Import the video behind ``text``. Raises domain errors with readable messages.
+
+        ``include`` holds ``(start, end)`` times of the source video that must be among the
+        parts fetched from a long video. It changes nothing when the link is already stored.
+        """
         report = progress or (lambda _f, _m: None)
         url = parse_video_url(text)
         known = self.urls.get(url.source_key)
@@ -109,25 +127,110 @@ class UrlIngestService:
                 f"This video is {meta.duration_s / 3600:.1f} h long; the limit is "
                 f"{limit / 3600:.1f} h ({name})."
             )
+        padded = [self._padded(meta, start, end) for start, end in include]
+
+        def download(folder: Path, on_download: Progress) -> tuple[Path, list[Part]]:
+            if long and isinstance(self.downloader, HighlightDownloader):
+                windows = self._windows(self.downloader, url, meta, folder, on_download, cancel)
+                return self.downloader.download_parts(
+                    url,
+                    folder,
+                    merge_windows([*windows, *padded]),
+                    progress=on_download,
+                    cancel=cancel,
+                )
+            got = self.downloader.download(url, folder, progress=on_download, cancel=cancel)
+            return got, []
+
+        return self._store(url, meta, f"url-{url.video_id}", url.video_id, download, report, cancel)
+
+    def locate(self, text: str, start_s: float, end_s: float) -> tuple[int, float, float] | None:
+        """``(video id, start, end)`` of a moment of the source video that is already stored,
+        or None when it still has to be fetched."""
+        url = parse_video_url(text)
+        for record in self.urls.family(url.source_key):
+            video = self.videos.get(record.video_id or 0)
+            if video is None:
+                continue
+            parts = load_parts(self.settings, video.sha256)
+            if parts:
+                found = file_range(parts, start_s, end_s)
+                if found is not None:
+                    return video.id, found[0], found[1]
+            elif "@" not in record.source_key and (video.duration_s or 0) + 1 >= end_s:
+                return video.id, start_s, min(end_s, video.duration_s or end_s)
+        return None
+
+    def fetch_section(
+        self,
+        text: str,
+        start_s: float,
+        end_s: float,
+        *,
+        progress: Progress | None = None,
+        cancel: threading.Event | None = None,
+    ) -> Video:
+        """Fetch only the stretch around one moment and store it as its own original."""
+        report = progress or (lambda _f, _m: None)
+        url = parse_video_url(text)
+        if not isinstance(self.downloader, HighlightDownloader):
+            raise SourceDownloadError("Fetching part of a video is not available.")
+        report(0.02, "Checking the link")
+        meta = self.downloader.fetch_metadata(url)
+        if meta.is_live:
+            raise SourceDownloadError("Live streams cannot be fetched. Wait until it has ended.")
+        window = self._padded(meta, start_s, end_s)
+        if window[1] - window[0] > self.settings.url_max_duration_s:
+            raise SourceDownloadError("That stretch is too long to fetch.")
+        tag = f"{int(window[0])}-{int(window[1])}"
+        downloader = self.downloader
+
+        def download(folder: Path, on_download: Progress) -> tuple[Path, list[Part]]:
+            return downloader.download_parts(
+                url, folder, [window], progress=on_download, cancel=cancel
+            )
+
+        stored = replace(meta, source_key=f"{url.source_key}@{tag}")
+        return self._store(
+            url, stored, f"url-{url.video_id}-{tag}", f"{url.video_id}-{tag}",
+            download, report, cancel,
+        ).video  # fmt: skip
+
+    def _padded(self, meta: SourceMetadata, start_s: float, end_s: float) -> tuple[float, float]:
+        if meta.duration_s is not None and end_s > meta.duration_s + 1:
+            raise SourceDownloadError(
+                f"That time is past the end of the video ({clock(meta.duration_s)} long)."
+            )
+        end = end_s + SECTION_PAD_S
+        if meta.duration_s is not None:
+            end = min(end, meta.duration_s)
+        return round(max(0.0, start_s - SECTION_PAD_S), 1), round(end, 1)
+
+    def _store(
+        self,
+        url: VideoUrl,
+        meta: SourceMetadata,
+        folder_name: str,
+        file_id: str,
+        download: Callable[[Path, Progress], tuple[Path, list[Part]]],
+        report: Progress,
+        cancel: threading.Event | None,
+    ) -> UrlImport:
+        """Download into the staging folder of this link and import the result.
+
+        The folder is removed after the original is stored, or when the owner cancels. After a
+        failure it stays, so that the next try continues from what it has.
+        """
         self.urls.start(meta)
-        folder = self.settings.staging_dir / f"url-{uuid.uuid4().hex[:10]}"
+        folder = self.settings.staging_dir / folder_name
         try:
-            folder.mkdir(parents=True)
+            folder.mkdir(parents=True, exist_ok=True)
 
             def on_download(fraction: float, message: str) -> None:
                 report(0.05 + fraction * (DOWNLOAD_SHARE - 0.05), message)
 
-            parts: list[Part] = []
-            if long and isinstance(self.downloader, HighlightDownloader):
-                windows = self._windows(self.downloader, url, meta, folder, on_download, cancel)
-                downloaded, parts = self.downloader.download_parts(
-                    url, folder, windows, progress=on_download, cancel=cancel
-                )
-            else:
-                downloaded = self.downloader.download(
-                    url, folder, progress=on_download, cancel=cancel
-                )
-            named = folder / safe_name(meta.title, url.video_id)
+            downloaded, parts = download(folder, on_download)
+            named = folder / safe_name(meta.title, file_id)
             downloaded.rename(named)
             if cancel is not None and cancel.is_set():
                 raise JobCancelledError("Download cancelled")
@@ -140,16 +243,23 @@ class UrlIngestService:
                     report(DOWNLOAD_SHARE + 0.1 * copied / total, "Storing the original")
 
             result = self.ingest.import_download(named, progress=on_copy)
-            if parts:
-                save_parts(self.settings, result.video.sha256, url.canonical, parts)
+            if parts or meta.heatmap:
+                save_parts(
+                    self.settings,
+                    result.video.sha256,
+                    url.canonical,
+                    parts,
+                    heat_rows(parts, meta.heatmap),
+                )
         except JobCancelledError:
+            self._remove(folder)
             raise
         except Exception as exc:
-            self.urls.mark_failed(url.source_key, str(exc))
+            self.urls.mark_failed(meta.source_key, str(exc))
+            self._remove_if_empty(folder)
             raise
-        finally:
-            self._remove(folder)
-        self.urls.mark_downloaded(url.source_key, result.video.id)
+        self._remove(folder)
+        self.urls.mark_downloaded(meta.source_key, result.video.id)
         report(1.0, "Original stored")
         return UrlImport(result.video, meta, False, result.outcome)
 
@@ -192,6 +302,11 @@ class UrlIngestService:
             timeout_s=self.settings.ffmpeg_timeout_s,
             cancel=cancel,
         )  # fmt: skip
+
+    def _remove_if_empty(self, folder: Path) -> None:
+        """Keep what a failed download fetched; drop a staging folder that holds nothing."""
+        if folder.is_dir() and not any(p.is_file() for p in folder.rglob("*")):
+            self._remove(folder)
 
     def _remove(self, folder: Path) -> None:
         """Delete this download's own staging folder (never anything else)."""

@@ -12,9 +12,12 @@ from PIL import Image
 from iftyedits.config import Settings
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.core.models import JobStatus
+from iftyedits.core.shorts import MANUAL_PREFIX
 from iftyedits.core.sources import PERMISSION_NOTICE, parse_video_url
+from iftyedits.core.wanted import EXAMPLE, parse_wanted_lines
 from iftyedits.pipeline.jobs import PRODUCE_VIDEO, JobQueue
 from iftyedits.services.ai_clips import Pick, load_picks
+from iftyedits.services.moments import MomentService
 from iftyedits.services.option_preview import (
     PreviewSource,
     preview_source,
@@ -28,6 +31,7 @@ from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.db import open_database
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import KIND_EXPORT, ShortRender, ShortRepository
+from iftyedits.storage.video_urls import VideoUrlRepository
 from iftyedits.storage.videos import VideoRepository
 from iftyedits.ui import chrome, notify, theme
 from iftyedits.ui.delete_panel import confirm_delete, show_done
@@ -38,6 +42,7 @@ settings = Settings.from_env()
 PER_ROW = 4
 FIRST_SHOWN = 12
 WATCHED_KEY = "home-watched-job"
+NOTE_KEY = "home-note"
 LAYOUT_KEY = "home-layout"
 PRESET_KEY = "home-preset"
 LAYOUT_NAMES = {
@@ -136,7 +141,13 @@ def _cards() -> tuple[list[Card], bool]:
                 )
             )
         newest = {v: max(c.render.id for c in found if c.video_id == v) for v in scores}
-        found.sort(key=lambda c: (-newest[c.video_id], -(c.score or 0)))
+        found.sort(
+            key=lambda c: (
+                -newest[c.video_id],
+                not c.candidate_key.startswith(MANUAL_PREFIX),
+                -(c.score or 0),
+            )
+        )
         return found, publisher.model is not None
 
 
@@ -154,6 +165,11 @@ def _preview(title: str, path: str) -> None:
 def _open_upload(project_id: int) -> None:
     st.session_state[chrome.UPLOAD_PROJECT_KEY] = project_id
     st.session_state["home-goto"] = "views/upload.py"
+
+
+def _use_times(start: str, end: str) -> None:
+    st.session_state["moment-start"] = start
+    st.session_state["moment-end"] = end
 
 
 def _open_editor(video_id: int, key: str) -> None:
@@ -263,6 +279,14 @@ with st.container(border=True):
             if source.real
             else "Preview on a drawn sample picture."
         )
+    with st.expander("Moments you definitely want (optional)", icon=":material/push_pin:"):
+        asked = st.text_area(
+            "One per line: a time range, or words said in the scene",
+            placeholder=f"{EXAMPLE}\nmandy sink",
+            height=90,
+            key="home-wanted",
+        )
+        only = st.toggle("Only these moments", key="home-only")
     go = st.button("Get Shorts", type="primary", icon=":material/auto_awesome:", width="stretch")
 st.caption(f"Videos over {settings.highlights_above_s / 3600:g} h: only the best parts are used.")
 
@@ -271,15 +295,24 @@ if go:
         if not allowed:
             raise IftyEditsError("Tick the permission box to continue.")
         video_url = parse_video_url(link)
+        moments = tuple(w.text for w in parse_wanted_lines(asked))
         options = ProductionOptions(
-            max_clips=int(count), layout=layout, caption_preset=preset, caption_language=language
+            max_clips=int(count),
+            layout=layout,
+            caption_preset=preset,
+            caption_language=language,
+            wanted=moments,
+            only_wanted=only and bool(moments),
         ).validate()
         with closing(open_database(settings.db_path)) as conn:
+            record = VideoUrlRepository(conn).get(video_url.source_key)
             job_id, created = JobQueue(conn).enqueue_production(
                 options.as_payload(), url=video_url.canonical
             )
         st.session_state[WATCHED_KEY] = job_id
-        if created:
+        if created and record is not None and record.video_id is not None:
+            notify.success("Started. Already downloaded, so nothing is downloaded again.")
+        elif created:
             notify.success("Started.")
         else:
             notify.info("This link is already being processed.")
@@ -311,10 +344,72 @@ def progress() -> None:
         notify.error_once(f"The run did not finish. {job.error}", key=f"job-{job.id}")
         return
     del st.session_state[WATCHED_KEY]
+    st.session_state[NOTE_KEY] = str((job.result or {}).get("note") or "")
     st.rerun(scope="app")  # show the new Shorts
 
 
+def moment_box() -> None:
+    """One Short from a chosen moment of a video that is already stored."""
+    with closing(open_database(settings.db_path)) as conn:
+        choices = MomentService(settings, conn).choices()
+    if not choices:
+        return
+    with st.expander("Make a Short from one moment", icon=":material/content_cut:"):
+        labels = {f"#{c.video_id}  {c.name}": c for c in choices}
+        video = labels[st.selectbox("Video", list(labels), key="moment-video")]
+        words = st.text_input(
+            "Find a scene by words said in it", placeholder="mandy sink", key="moment-words"
+        )
+        if words.strip():
+            with closing(open_database(settings.db_path)) as conn:
+                found = MomentService(settings, conn).find(video.video_id, words)
+            if not found:
+                st.caption(
+                    "Not said in the downloaded video. If you only see it, type its time below."
+                )
+            for index, scene in enumerate(found):
+                text, use = st.columns([5, 1], vertical_alignment="center")
+                text.markdown(f"**{scene.start} - {scene.end}** · {escape_markdown(scene.lines)}")
+                use.button(
+                    "Use",
+                    key=f"moment-use-{index}",
+                    on_click=_use_times,
+                    args=(scene.start, scene.end),
+                    width="stretch",
+                )
+        first, last = st.columns(2)
+        start = first.text_input("Start", placeholder="2:47:10", key="moment-start")
+        end = last.text_input("End", placeholder="2:48:30", key="moment-end")
+        st.caption(
+            "Times as on YouTube. Up to 3 minutes. A part that is not downloaded yet is fetched "
+            "on its own."
+            if video.url
+            else "Times in your video file. Up to 3 minutes."
+        )
+        if st.button("Make this Short", type="primary", icon=":material/movie:", key="moment-go"):
+            try:
+                if video.url and not allowed:
+                    raise IftyEditsError("Tick the permission box to continue.")
+                options = ProductionOptions(
+                    layout=layout, caption_preset=preset, caption_language=language
+                )
+                with closing(open_database(settings.db_path)) as conn:
+                    job_id, created = MomentService(settings, conn).request(
+                        video.video_id, start, end, options
+                    )
+                st.session_state[WATCHED_KEY] = job_id
+                if created:
+                    notify.success("Started.")
+                else:
+                    notify.info("That moment is already being made.")
+            except (IftyEditsError, ValueError) as exc:
+                notify.error(exc)
+
+
+moment_box()
 progress()
+if note := st.session_state.pop(NOTE_KEY, ""):
+    notify.warning(note)
 
 show_done()
 cards, ai_ready = _cards()
@@ -364,7 +459,9 @@ else:
                     st.image(str(picture), width="stretch")
                 length = f"{card.render.duration_s:.0f}s" if card.render.duration_s else ""
                 badge = ""
-                if card.score is not None:
+                if card.candidate_key.startswith(MANUAL_PREFIX):
+                    badge = theme.pill("Your pick", "good")
+                elif card.score is not None:
                     tone = "good" if card.score >= 70 else "muted"
                     badge = theme.pill(f"Score {card.score}", tone)
                 st.markdown(theme.gallery_card(card.title, length, badge), unsafe_allow_html=True)

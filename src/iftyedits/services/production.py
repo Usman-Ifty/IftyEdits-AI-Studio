@@ -1,5 +1,9 @@
 """One-click production: link or video in, several separate vertical Shorts out.
 
+Moments the owner asked for (a time range, or words said in the scene) are made first and are
+always made; the automatic picks fill the rest and never repeat them. When only asked-for time
+ranges of a link are wanted, just the stretches around them are fetched.
+
 The stages reuse the services that already exist (fetch, prepare, transcribe, analyse,
 render), run one after another inside a single job. Every stage skips work that is already
 stored, so retrying a failed or cancelled production only does what is still missing.
@@ -14,7 +18,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 
 from iftyedits.core.clip_models import ClipCandidate, ClipDecision
 from iftyedits.core.errors import ClipAnalysisError, IftyEditsError, JobCancelledError
@@ -33,6 +37,7 @@ from iftyedits.core.shorts import (
     ShortConfig,
     apply_layout,
 )
+from iftyedits.core.wanted import EXAMPLE, Wanted, clock, find_moments, parse_wanted
 from iftyedits.services.ai_clips import SceneChooser
 from iftyedits.services.shorts import ShortService
 from iftyedits.storage.clips import ClipRepository
@@ -55,6 +60,14 @@ STATUS_SKIPPED = "skipped"
 STATUS_SELECTED = "selected"
 LAYOUT_AUTO = "auto"
 LAYOUT_CHOICES = (LAYOUT_AUTO, LAYOUT_SPLIT, LAYOUT_FULL, LAYOUT_CROP)
+HEAT_WEIGHT = 15.0
+"""Most points a "most replayed" stretch adds to the studio's own score when no AI ranked."""
+HOT = 0.6
+"""Replay level from which the AI is told that viewers replayed a moment."""
+AI_UNAVAILABLE = (
+    "The AI could not rank the moments (busy or over its limit), so the app picked them with "
+    "its own scoring. Paste the link again later for AI picks; nothing is downloaded again."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +92,10 @@ class ProductionOptions:
     caption_language: str = CAPTIONS_ENGLISH
     """Captions translated into English (speech that is already English is left as it is), or
     ``"spoken"`` for the words as said."""
+    wanted: tuple[str, ...] = ()
+    """Moments that must become Shorts: a time range ("2:47:10 - 2:48:30") or words said."""
+    only_wanted: bool = False
+    """Make just those moments, with no automatic picks."""
 
     def validate(self) -> ProductionOptions:
         """Raise ``ValueError`` for settings that cannot work."""
@@ -96,6 +113,10 @@ class ProductionOptions:
             raise ValueError(f"Unknown layout {self.layout!r}")
         if self.caption_language not in CAPTION_LANGUAGES:
             raise ValueError(f"Unknown caption language {self.caption_language!r}")
+        if self.only_wanted and not self.wanted:
+            raise ValueError("Say which moments to make")
+        for line in self.wanted:
+            parse_wanted(line)
         return self
 
     def as_payload(self) -> dict[str, Any]:
@@ -113,12 +134,16 @@ class ProductionOptions:
             "review_only": self.review_only,
             "layout": self.layout,
             "caption_language": self.caption_language,
+            "wanted": list(self.wanted),
+            "only_wanted": self.only_wanted,
         }
 
     @classmethod
     def from_payload(cls, data: dict[str, Any]) -> ProductionOptions:
         """Rebuild options from a job payload, ignoring unknown keys."""
         known = {k: data[k] for k in cls.__dataclass_fields__ if k in data}
+        if "wanted" in known:
+            known["wanted"] = tuple(str(line) for line in known["wanted"] or ())
         return cls(**known).validate()
 
 
@@ -130,6 +155,50 @@ class Stages:
     prepare: Callable[[int, ProductionOptions, Progress, CancelToken | None], None]
     transcribe: Callable[[int, ProductionOptions, Progress, CancelToken | None], None]
     analyze: Callable[[int, ProductionOptions, Progress, CancelToken | None], None]
+
+
+class MomentSource(Protocol):
+    """Getting hold of moments of a linked video."""
+
+    def fetch(
+        self,
+        url: str,
+        include: Sequence[tuple[float, float]],
+        progress: Progress,
+        cancel: CancelToken | None,
+    ) -> int:
+        """Like :attr:`Stages.fetch`, also asking for these stretches of a long video."""
+
+    def locate(self, url: str, start_s: float, end_s: float) -> tuple[int, float, float] | None:
+        """``(video id, start, end)`` when this moment of the source video is stored."""
+
+    def section(
+        self,
+        url: str,
+        start_s: float,
+        end_s: float,
+        progress: Progress,
+        cancel: CancelToken | None,
+    ) -> None:
+        """Fetch and store the stretch around one moment."""
+
+
+@dataclass(frozen=True, slots=True)
+class ManualClip:
+    """A moment the owner chose, with what rendering needs to know about it."""
+
+    video_id: int
+    key: str
+    title: str
+    effective_start_s: float
+    effective_end_s: float
+    rank: int = 0
+    score: float = 0.0
+    adjusted_start_s: float | None = None
+    adjusted_end_s: float | None = None
+
+
+Clip = ClipCandidate | ManualClip
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +299,8 @@ def select_candidates(
     candidates: list[ClipCandidate],
     options: ProductionOptions,
     ai_scores: Mapping[str, int] | None = None,
+    heat: Mapping[str, float] | None = None,
+    taken: Sequence[tuple[float, float]] = (),
 ) -> list[ClipCandidate]:
     """The suggestions to render: best first, never rejected ones, favourites before the rest.
 
@@ -239,9 +310,12 @@ def select_candidates(
     moment. Fewer than ``max_clips`` is normal: weak clips are never added to fill the count.
 
     With ``ai_scores`` (candidate key to 0-100) the model's score replaces the studio's score
-    for the clips it judged, and those come before unjudged ones.
+    for the clips it judged, and those come before unjudged ones. Clips the model did not judge
+    are ordered by score plus a bonus for ``heat`` (how replayed they are, 0-1). ``taken``
+    ranges are already being made into Shorts and are not repeated.
     """
     scores = ai_scores or {}
+    replayed = heat or {}
     usable = [
         c
         for c in candidates
@@ -256,6 +330,7 @@ def select_candidates(
             c.decision is not ClipDecision.FAVORITE,
             c.key not in scores,
             -scores.get(c.key, 0),
+            -(c.score + HEAT_WEIGHT * replayed.get(c.key, 0.0)) if replayed else 0.0,
             c.rank,
         )
     )
@@ -264,10 +339,9 @@ def select_candidates(
         if len(chosen) >= options.max_clips:
             break
         lo, hi = candidate.effective_start_s, candidate.effective_end_s
+        used = [*taken, *((c.effective_start_s, c.effective_end_s) for c in chosen)]
         if any(
-            lo < c.effective_end_s + options.min_gap_s
-            and c.effective_start_s < hi + options.min_gap_s
-            for c in chosen
+            lo < end + options.min_gap_s and start < hi + options.min_gap_s for start, end in used
         ):
             continue
         chosen.append(candidate)
@@ -332,6 +406,8 @@ class ProductionService:
         bounds: Callable[[int, list[ClipCandidate], float], Mapping[str, tuple[float, float]]]
         | None = None,
         titles: Callable[[int], Mapping[str, str]] | None = None,
+        heat: Callable[[int, list[ClipCandidate]], Mapping[str, float]] | None = None,
+        moments: MomentSource | None = None,
     ) -> None:
         self.stages = stages
         self.shorts = shorts
@@ -346,6 +422,10 @@ class ProductionService:
         """``(start, end)`` per candidate key: the moment with build-up and payoff."""
         self.titles = titles
         """A better title per candidate key, from the AI model's ranking."""
+        self.heat = heat
+        """How replayed each candidate is (0-1), when the source reports it."""
+        self.moments = moments
+        """Fetches asked-for stretches of a linked video."""
 
     def run(
         self,
@@ -380,71 +460,129 @@ class ProductionService:
             if cancel is not None and cancel.is_set():
                 raise JobCancelledError("Production cancelled; finished Shorts were kept")
 
-        if url is not None:
-            video_id = self.stages.fetch(url, stage("fetch"), cancel)
-        advance("fetch")
-        if video_id is None:  # pragma: no cover - guarded above
-            raise IftyEditsError("No video to process")
-        check()
-        self.stages.prepare(video_id, options, stage("prepare"), cancel)
-        advance("prepare")
-        check()
-        self.stages.transcribe(video_id, options, stage("transcribe"), cancel)
-        advance("transcribe")
-        check()
-        self.stages.analyze(video_id, options, stage("analyze"), cancel)
-        advance("analyze")
-        check()
+        asked = [parse_wanted(line) for line in options.wanted]
+        spans = [w.span for w in asked if w.span is not None]
+        # only times of a link: just those stretches are needed, not the whole video
+        sections_only = (
+            options.only_wanted
+            and url is not None
+            and self.moments is not None
+            and len(spans) == len(asked)
+        )
+        if not sections_only:
+            if url is not None and spans and self.moments is not None:
+                video_id = self.moments.fetch(url, spans, stage("fetch"), cancel)
+            elif url is not None:
+                video_id = self.stages.fetch(url, stage("fetch"), cancel)
+            advance("fetch")
+            if video_id is None:  # pragma: no cover - guarded above
+                raise IftyEditsError("No video to process")
+            check()
+            self.stages.prepare(video_id, options, stage("prepare"), cancel)
+            advance("prepare")
+            check()
+            self.stages.transcribe(video_id, options, stage("transcribe"), cancel)
+            advance("transcribe")
+            check()
+            self.stages.analyze(video_id, options, stage("analyze"), cancel)
+            advance("analyze")
+            check()
 
-        analysis = self.clips.current(video_id)
-        if analysis is None:
-            raise ClipAnalysisError("Analysis finished without stored suggestions")
-        found = self.clips.candidates(analysis.id)
-        edges = self.joins(video_id) if self.joins else ()
-        whole = [
-            c for c in found if not crosses_join(edges, c.effective_start_s, c.effective_end_s)
-        ]
-        scores: Mapping[str, int] = {}
-        if self.rank and whole:
-            progress(min(0.999, offset), "Choosing the best moments")
-            scores = self.rank(video_id, whole)
-        chosen = select_candidates(whole, options, scores)
+        manual: list[ManualClip] = []
+        failed: list[ClipOutcome] = []
+        ready = {video_id}
+        if sections_only:
+            offset = shares["fetch"]
+
+        def waiting(_fraction: float, message: str) -> None:
+            # work on single moments only changes the message, so the bar never runs back
+            progress(min(0.999, offset), message)
+
+        for wanted in asked:
+            check()
+            try:
+                clip = self._asked(wanted, url, video_id, options, waiting, cancel, ready)
+                manual.append(clip)
+            except JobCancelledError:
+                raise
+            except IftyEditsError as exc:
+                logger.warning("Asked-for moment not made: %s", exc)
+                failed.append(
+                    ClipOutcome(0, "", wanted.text, 0.0, 0.0, 0.0, STATUS_FAILED, error=str(exc))
+                )
+
+        found: list[ClipCandidate] = []
+        chosen: list[ClipCandidate] = []
         ranges: Mapping[str, tuple[float, float]] = {}
-        names = self.titles(video_id) if self.titles else {}
-        if chosen and self.bounds and not options.review_only:
-            progress(min(0.999, offset), "Finding where each Short should start and end")
-            ranges = self.bounds(video_id, chosen, options.max_duration_s)
-        if not chosen:
-            note = (
-                "The analysis found no suggestions" if not found
-                else f"No suggestion reached the minimum score of {options.min_score:g}. "
-                "Lower the minimum score or review the suggestions on the Clips page."
+        names: Mapping[str, str] = {}
+        note = ""
+        if not options.only_wanted:
+            if video_id is None:  # pragma: no cover - only sections_only leaves it unset
+                raise IftyEditsError("No video to process")
+            analysis = self.clips.current(video_id)
+            if analysis is None:
+                raise ClipAnalysisError("Analysis finished without stored suggestions")
+            found = self.clips.candidates(analysis.id)
+            edges = self.joins(video_id) if self.joins else ()
+            whole = [
+                c for c in found if not crosses_join(edges, c.effective_start_s, c.effective_end_s)
+            ]
+            scores: Mapping[str, int] = {}
+            if self.rank and whole:
+                progress(min(0.999, offset), "Choosing the best moments")
+                scores = self.rank(video_id, whole)
+                if not scores:
+                    note = AI_UNAVAILABLE
+            chosen = select_candidates(
+                whole,
+                options,
+                scores,
+                self.heat(video_id, whole) if self.heat else None,
+                [(m.effective_start_s, m.effective_end_s) for m in manual
+                 if m.video_id == video_id],
             )  # fmt: skip
-            return ProductionReport(video_id, (), len(found), note)
+            names = self.titles(video_id) if self.titles else {}
+            if chosen and self.bounds and not options.review_only:
+                progress(min(0.999, offset), "Finding where each Short should start and end")
+                ranges = self.bounds(video_id, chosen, options.max_duration_s)
+            if not chosen and not manual and not failed:
+                none = (
+                    "The analysis found no suggestions" if not found
+                    else f"No suggestion reached the minimum score of {options.min_score:g}. "
+                    "Lower the minimum score or review the suggestions on the Clips page."
+                )  # fmt: skip
+                return ProductionReport(video_id, (), len(found), none)
+        clips: list[Clip] = [*manual, *chosen]
+        if failed:
+            reasons = "; ".join(f"“{f.title}”: {f.error}" for f in failed)
+            note = f"Not made: {reasons} {note}".strip()
+        final_id = video_id or (manual[0].video_id if manual else 0)
         if options.review_only:
             picked = tuple(
                 ClipOutcome(
                     c.rank, c.key, c.title, c.score, c.effective_start_s, c.effective_end_s,
                     STATUS_SELECTED,
                 )
-                for c in chosen
+                for c in clips
             )  # fmt: skip
             return ProductionReport(
-                video_id, picked, len(found),
+                final_id, picked, len(found),
                 "Review only: nothing was rendered. Open the Clips page, then run again "
                 "without review.",
             )  # fmt: skip
+        if sections_only:
+            offset = 1.0 - shares["render"]
         render = stage("render")
-        outcomes: list[ClipOutcome] = []
-        for index, candidate in enumerate(chosen):
+        outcomes: list[ClipOutcome] = list(failed)
+        for index, candidate in enumerate(clips):
             check()
             title = names.get(candidate.key) or candidate.title
-            label = f"Clip {index + 1} of {len(chosen)}: {title}"
+            label = f"Clip {index + 1} of {len(clips)}: {title}"
 
             def clip_progress(
                 fraction: float, message: str, i: int = index, text: str = label
             ) -> None:
-                render((i + fraction) / len(chosen), f"{text} ({message})" if message else text)
+                render((i + fraction) / len(clips), f"{text} ({message})" if message else text)
 
             outcomes.append(
                 self._render_one(
@@ -456,8 +594,85 @@ class ProductionService:
                     names.get(candidate.key, ""),
                 )
             )
-            render((index + 1) / len(chosen), label)
-        return ProductionReport(video_id, tuple(outcomes), len(found))
+            render((index + 1) / len(clips), label)
+        return ProductionReport(final_id, tuple(outcomes), len(found), note)
+
+    def _asked(
+        self,
+        wanted: Wanted,
+        url: str | None,
+        video_id: int | None,
+        options: ProductionOptions,
+        report: Progress,
+        cancel: CancelToken | None,
+        ready: set[int | None],
+    ) -> ManualClip:
+        """The Short for one requested moment, fetching its stretch of the video if needed."""
+        span = wanted.span
+        if span is None:
+            if video_id is None:  # pragma: no cover - words always process the video
+                raise IftyEditsError("No video to search")
+            return self._by_words(wanted, video_id, options)
+        if url is not None and self.moments is not None:
+            place = self.moments.locate(url, *span)
+            if place is None:
+                self.moments.section(url, *span, report, cancel)
+                place = self.moments.locate(url, *span)
+            if place is None:
+                raise IftyEditsError("That moment could not be fetched.")
+            target, start, end = place
+        elif video_id is not None:
+            target, (start, end) = video_id, span
+        else:  # pragma: no cover - a link always has a moment source
+            raise IftyEditsError("No video to cut from")
+        if target not in ready:
+            self.stages.prepare(target, options, report, cancel)
+            self.stages.transcribe(target, options, report, cancel)
+            self.stages.analyze(target, options, report, cancel)
+            ready.add(target)
+        info = self.shorts.source_info(target)
+        if start >= info.duration_s:
+            raise IftyEditsError(
+                f"That time is past the end of the video ({clock(info.duration_s)} long)."
+            )
+        said = " ".join(s.text.strip() for s in self.shorts.segments(target, start, end))
+        title = " ".join(said.split()[:9]) or f"Moment at {wanted.text}"
+        project = self.shorts.create_manual(target, start, end, title)
+        return ManualClip(
+            target,
+            project.candidate_key,
+            project.title,
+            project.config.start_s,
+            project.config.end_s,
+        )
+
+    def _by_words(self, wanted: Wanted, video_id: int, options: ProductionOptions) -> ManualClip:
+        info = self.shorts.source_info(video_id)
+        segments = self.shorts.segments(video_id, 0.0, info.duration_s)
+        edges = tuple(self.joins(video_id)) if self.joins else ()
+        scenes = find_moments(
+            segments, wanted.text, max_length_s=options.max_duration_s, joins=edges, limit=1
+        )
+        if not scenes:
+            raise IftyEditsError(
+                "Nobody says those words in the downloaded video. Type the time of the scene "
+                f"instead, for example {EXAMPLE}."
+            )
+        start, end = widen(
+            scenes[0].start_s,
+            scenes[0].end_s,
+            segments,
+            Limits(info.duration_s, options.max_duration_s, edges),
+        )
+        said = " ".join(scenes[0].lines.split()[:9])
+        project = self.shorts.create_manual(video_id, start, end, said or wanted.text)
+        return ManualClip(
+            video_id,
+            project.candidate_key,
+            project.title,
+            project.config.start_s,
+            project.config.end_s,
+        )
 
     def _frame(self, project_id: int, config: ShortConfig, layout: str) -> None:
         """Choose the layout, and automatic framing for a Short that was never framed.
@@ -534,7 +749,7 @@ class ProductionService:
 
     def _render_one(
         self,
-        candidate: ClipCandidate,
+        candidate: Clip,
         options: ProductionOptions,
         progress: Progress,
         cancel: CancelToken | None,
@@ -558,7 +773,11 @@ class ProductionService:
                 config.captions == CaptionStyle()
             ):
                 wanted = replace(wanted, captions=CaptionStyle.from_preset(options.caption_preset))
-            if timing is not None and _untouched_range(project, candidate):
+            if (
+                timing is not None
+                and isinstance(candidate, ClipCandidate)
+                and _untouched_range(project, candidate)
+            ):
                 wanted = replace(wanted, start_s=timing[0], end_s=timing[1])
             if wanted != config:
                 config = wanted

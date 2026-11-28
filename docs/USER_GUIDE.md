@@ -102,10 +102,44 @@ Messages appear as notifications in the corner: red for errors, green for succes
 warnings and blue for information. Errors are not shown as boxes on the page. Home reports only
 the run you started in this browser tab; older failures are listed on **Processing Queue**.
 
+### Moments you choose
+
+- **With a link:** open **Moments you definitely want (optional)** and write one request per line,
+  either a time range (`2:47:10 - 2:48:30`) or words said in the scene (`mandy sink`). These are
+  made first, in addition to **How many**; the automatic picks never repeat them. **Only these
+  moments** turns the automatic picks off. At most 10 requests, 3 seconds to 3 minutes each.
+- **From a stored video:** open **Make a Short from one moment**, choose the video, search the
+  words said in the scene and press **Use** on a result, or type **Start** and **End** yourself,
+  then **Make this Short**. A linked video needs the permission box ticked.
+
+Times are the ones shown on YouTube (for an uploaded file, the times in the file). They are used
+exactly as typed; a word search adds a short build-up and ending. If a long video was downloaded
+only in parts and your time is outside them, just that stretch (plus 15 seconds each side) is
+downloaded and stored as a second video. With **Only these moments** and times only, nothing else
+of a new link is downloaded.
+
+Words match what is **said** (spelled as the transcript has it), not what is only seen, and only
+in what has been downloaded. For anything else, use a time. A chosen Short gets the same framing,
+captions and upload text as the others, shows **Your pick** on its card and is listed with a star
+in the Short editor.
+
+**Nothing is downloaded twice.** A stored link is reused, however the link is written. A download
+that fails keeps what it fetched and the next try continues from it; cancelling removes it.
+Deleting a video also means downloading it again if you paste the link later.
+
+### How moments are picked
+
+With an AI model connected, it ranks the moments. For videos downloaded from now on, YouTube's
+most-replayed graph (when the video has one) is also given to the model, and it counts in the
+app's own scoring. If the model is busy, the app waits up to three and a half minutes and asks
+again; if it still cannot answer, Home says so and the app's own scoring picks. Paste the link
+again later for AI picks. No score can promise views.
+
 **Long videos and streams.** Above one hour, only up to 16 parts of 150 seconds are downloaded:
 the ones YouTube marks as most replayed, or the loudest ones when there is no replay graph (the
 sound of the whole video is then downloaded first). The parts are joined into one imported video,
-so times shown in the studio refer to that file, not to the original stream. Suggestions that run
+so times in the Short editor and Transcripts refer to that file, not to the original stream (the
+moment boxes on Home use YouTube times). Suggestions that run
 over a join are left out. A stream that is still live is refused.
 
 Each Short starts a few seconds before the moment and ends after the reaction. Shorts made
@@ -419,7 +453,7 @@ Data folders (never committed to Git):
 | Folder | Contents |
 |---|---|
 | `data/originals/` | Read-only vault copies |
-| `data/staging/` | Copies in progress |
+| `data/staging/` | Copies in progress, and what a failed download has fetched so far |
 | `data/derived/` | Audio, proxies and thumbnails |
 | `data/exports/` | Saved transcript exports (`transcript --save`) |
 | `data/db/` | SQLite database, including transcripts |
@@ -468,10 +502,11 @@ when you empty the Trash.
 - Search matches whole words and word beginnings, separated by spaces or punctuation. Languages
   written without spaces (Chinese, Japanese, Thai) only match whole runs of text.
 - Cancelling a transcription takes effect after the current segment (usually a few seconds).
-- Downloads cannot be paused; a cancelled or failed download starts again from the beginning.
+- Downloads cannot be paused; a cancelled download starts again from the beginning.
+- YouTube sometimes asks to sign in ("confirm you're not a bot"). The app uses no logins or
+  cookies, so such a link fails: try again later, or import a file you may use.
 - Duplicates are detected only for byte-identical files.
 - The worker runs one job at a time.
-- Videos cannot be deleted from the library through the app.
 - The dashboard is local-only (`127.0.0.1`) and has no login.
 
 ### Processing Queue and Settings (Phase 5)

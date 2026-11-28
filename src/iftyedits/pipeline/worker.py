@@ -13,7 +13,7 @@ import socket
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,7 @@ from iftyedits.core.errors import (
     JobCancelledError,
     JobOwnershipError,
 )
+from iftyedits.core.highlights import heat_at
 from iftyedits.core.models import ALL_STAGES, Artifact, Job, Stage
 from iftyedits.core.moments import Limits
 from iftyedits.core.protocols import (
@@ -62,6 +63,7 @@ from iftyedits.services.clip_analysis import ClipAnalysisService
 from iftyedits.services.ingest import IngestService, build_vault
 from iftyedits.services.media_prep import MediaPrepService, clean_partials
 from iftyedits.services.production import (
+    HOT,
     ProductionOptions,
     ProductionService,
     Stages,
@@ -124,6 +126,49 @@ def default_model_store(settings: Settings) -> SpeechModelStore:
     return build_model_store(settings)
 
 
+class _LinkMoments:
+    """Asked-for moments of a link, through the worker's download service.
+
+    The service is only created when a link really is involved.
+    """
+
+    def __init__(self, service: Callable[[], UrlIngestService]) -> None:
+        self._service = service
+
+    def fetch(
+        self,
+        url: str,
+        include: Sequence[tuple[float, float]],
+        progress: Callable[[float, str], None],
+        cancel: CancelToken | None,
+    ) -> int:
+        """Download the video (or reuse it), asking for these stretches of a long one."""
+        return (
+            self._service()
+            .fetch(url, progress=progress, cancel=_event(cancel), include=include)
+            .video.id
+        )
+
+    def locate(self, url: str, start_s: float, end_s: float) -> tuple[int, float, float] | None:
+        """Where this moment of the source video is stored, if it is."""
+        return self._service().locate(url, start_s, end_s)
+
+    def section(
+        self,
+        url: str,
+        start_s: float,
+        end_s: float,
+        progress: Callable[[float, str], None],
+        cancel: CancelToken | None,
+    ) -> None:
+        """Download only the stretch around this moment."""
+        self._service().fetch_section(url, start_s, end_s, progress=progress, cancel=_event(cancel))
+
+
+def _event(cancel: CancelToken | None) -> threading.Event | None:
+    return cancel if isinstance(cancel, threading.Event) else None
+
+
 @dataclass(slots=True)
 class _Progress:
     fraction: float = 0.0
@@ -170,6 +215,8 @@ class Worker:
         self._clips: ClipAnalysisService | None = None
         self._shorts: ShortService | None = None
         self._url_ingest: UrlIngestService | None = None
+        self._pause: Callable[[float], None] | None = None
+        """Waits while the AI service is rate limiting; set while a production runs."""
         self.downloader_factory = downloader_factory
         self.ingest = IngestService(
             settings, VideoRepository(self.conn), self.prober, build_vault(settings)
@@ -554,13 +601,22 @@ class Worker:
             transcripts = TranscriptRepository(self.conn)
             transcript = transcripts.current(video_id)
             segments = transcripts.segments(transcript.id) if transcript else []
-            picks = ClipRanker(self.settings, model).rank(
+            hot = {key for key, level in heat(video_id, found).items() if level >= HOT}
+            picks = ClipRanker(self.settings, model, self._pause).rank(
                 video.sha256,
                 link.title if link else video.original_filename,
                 found,
                 segments,
+                hot,
             )
             return {key: pick.score for key, pick in picks.items()}
+
+        def heat(video_id: int, found: list[ClipCandidate]) -> dict[str, float]:
+            video = VideoRepository(self.conn).get(video_id)
+            rows = highlights.load_heat(self.settings, video.sha256) if video else []
+            if not rows:
+                return {}
+            return {c.key: heat_at(rows, c.effective_start_s, c.effective_end_s) for c in found}
 
         def titles(video_id: int) -> dict[str, str]:
             video = VideoRepository(self.conn).get(video_id)
@@ -586,13 +642,16 @@ class Worker:
                     max_length_s,
                     tuple(highlights.joins(self.settings, video.sha256)),
                 ),
-                SceneChooser(model) if model else None,
+                SceneChooser(model, self._pause) if model else None,
                 link.title if link else video.original_filename,
             )
 
         def describe(project_id: int) -> None:
             if model is not None and publishing.metadata(project_id) is None:
                 result = publishing.generate_metadata(project_id)
+                if not result.ok and "rate limit" in result.message.lower() and self._pause:
+                    self._pause(60.0)
+                    result = publishing.generate_metadata(project_id)
                 if not result.ok:
                     logger.warning("Upload text not written: %s", result.message)
 
@@ -600,7 +659,9 @@ class Worker:
             Stages(fetch, prepare, transcribe, analyze),
             self.shorts(),
             ClipRepository(self.conn),
-            rank=rank,
+            rank=rank if model is not None else None,
+            heat=heat,
+            moments=_LinkMoments(self.url_ingest),
             joins=joins,
             describe=describe,
             bounds=bounds,
@@ -617,6 +678,12 @@ class Worker:
             if message:
                 progress.message = message
 
+        def pause(seconds: float) -> None:
+            progress.message = "The AI service is busy; waiting to ask again"
+            if progress.cancel.wait(seconds):
+                raise JobCancelledError("Production cancelled; finished Shorts were kept")
+
+        self._pause = pause
         report = self.production().run(
             url=str(url) if url else None,
             video_id=job.video_id,

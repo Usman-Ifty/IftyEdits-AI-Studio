@@ -64,6 +64,66 @@ def loudness_curve(db: Sequence[float], frame_s: float) -> list[tuple[float, flo
     return rows
 
 
+def merge_windows(windows: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The same stretches in time order, with overlapping or touching ones made into one."""
+    merged: list[tuple[float, float]] = []
+    for start, end in sorted(windows):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def file_range(
+    parts: Sequence[Part], start_s: float, end_s: float, slack_s: float = 1.0
+) -> tuple[float, float] | None:
+    """Where a time range of the source video sits in the joined file; None when no single
+    downloaded part holds it."""
+    for part in parts:
+        if part.source_start_s - slack_s <= start_s and end_s <= part.source_end_s + slack_s:
+            shift = part.start_s - part.source_start_s
+            return (
+                round(max(part.start_s, start_s + shift), 3),
+                round(min(part.end_s, end_s + shift), 3),
+            )
+    return None
+
+
+def source_time(parts: Sequence[Part], file_s: float) -> float:
+    """The time in the source video of a moment in the stored file (the same time when the
+    file is not made of parts)."""
+    for part in parts:
+        if file_s < part.end_s or part is parts[-1]:
+            return part.source_start_s + file_s - part.start_s
+    return file_s
+
+
+def heat_rows(parts: Sequence[Part], curve: Curve) -> list[tuple[float, float, float]]:
+    """A source-time curve moved onto the joined file; unchanged when there are no parts."""
+    if not parts:
+        return list(curve)
+    rows = []
+    for part in parts:
+        shift = part.start_s - part.source_start_s
+        for start, end, value in curve:
+            low, high = max(start, part.source_start_s), min(end, part.source_end_s)
+            if high > low:
+                rows.append((round(low + shift, 3), round(high + shift, 3), value))
+    return rows
+
+
+def heat_at(curve: Curve, start_s: float, end_s: float) -> float:
+    """How replayed a range is, from 0 to 1 (the highest point of the curve)."""
+    top = max((value for _, _, value in curve), default=0.0)
+    if top <= 0 or end_s <= start_s:
+        return 0.0
+    total = sum(
+        value * max(0.0, min(end, end_s) - max(start, start_s)) for start, end, value in curve
+    )
+    return min(1.0, max(0.0, total / (end_s - start_s) / top))
+
+
 def crosses_join(
     joins: Sequence[float], start_s: float, end_s: float, slack_s: float = 0.5
 ) -> bool:

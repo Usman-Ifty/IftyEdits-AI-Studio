@@ -21,6 +21,7 @@ from iftyedits.core.shorts import (
     CAPTIONS_SPOKEN,
     LAYOUT_CROP,
     LAYOUT_SPLIT,
+    MANUAL_PREFIX,
     MAX_CLIP_S,
     MIN_CLIP_S,
     SAFE_BOTTOM,
@@ -81,6 +82,16 @@ with closing(open_database(settings.db_path)) as conn:
     ]
     analyses = ClipRepository(conn).current_by_video()
     candidates_by_video = {v.id: ClipRepository(conn).candidates(analyses[v.id].id) for v in videos}
+    # the owner's own moments first, then the suggestions
+    choices_by_video = {
+        v.id: [
+            (f"★ {p.title}  ({clock(p.original_start_s)})", p.candidate_key)
+            for p in ShortRepository(conn).list_projects(v.id)
+            if p.candidate_key.startswith(MANUAL_PREFIX)
+        ]
+        + [(f"#{c.rank}  {c.title}", c.key) for c in candidates_by_video[v.id]]
+        for v in videos
+    }
 
 if not videos:
     st.info("No clips yet. Make Shorts on the Home page first.")
@@ -93,22 +104,21 @@ if target is not None:
     for label, v in video_labels.items():
         if v.id == wanted_video:
             st.session_state["editor-video"] = label
-    for c in candidates_by_video.get(wanted_video, []):
-        if c.key == wanted_key:
-            st.session_state[f"editor-clip-{wanted_video}"] = f"#{c.rank}  {c.title}"
+    for label, key in choices_by_video.get(wanted_video, []):
+        if key == wanted_key:
+            st.session_state[f"editor-clip-{wanted_video}"] = label
 pick_video, pick_clip = st.columns(2)
 video = video_labels[pick_video.selectbox("Video", list(video_labels), key="editor-video")]
-candidates = candidates_by_video[video.id]
-if not candidates:
+clip_keys = dict(choices_by_video[video.id])
+if not clip_keys:
     st.info("No clips in this video.")
     chrome.halt()
-clip_labels = {f"#{c.rank}  {c.title}": c for c in candidates}
-clip = clip_labels[pick_clip.selectbox("Clip", list(clip_labels), key=f"editor-clip-{video.id}")]
+clip_key = clip_keys[pick_clip.selectbox("Clip", list(clip_keys), key=f"editor-clip-{video.id}")]
 
 try:
     with closing(open_database(settings.db_path)) as conn:
         service = _service(conn)
-        project = service.open_project(video.id, clip.key)
+        project = service.open_project(video.id, clip_key)
         info = service.source_info(video.id)
 except IftyEditsError as exc:
     notify.error(exc)

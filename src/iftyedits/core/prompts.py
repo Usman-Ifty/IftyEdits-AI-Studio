@@ -39,7 +39,9 @@ PICKS_SYSTEM = (
     "without the rest of the video, is there a payoff, and does it suit the channel described. "
     "Score highest what makes people stop scrolling and share: action, chaos, a fight, chase or "
     "crash, something shocking or new in the game, a very funny line or a loud reaction (marked "
-    "'loud reaction'). Score quiet dialogue, story setup, menus, music and reading chat low. "
+    "'loud reaction'). A moment marked 'viewers replayed this a lot' has already proved that "
+    "people watch it again, so rank it higher unless it makes no sense alone. Score quiet "
+    "dialogue, story setup, menus, music and reading chat low. "
     + _DATA_RULE
     + " The transcripts come from speech recognition and may contain wrong words. Be strict: "
     "most moments are ordinary. Score 0-100 as your estimate, not a promise of views. Reply "

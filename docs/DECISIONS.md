@@ -944,3 +944,25 @@ starts with an empty hidden link naming its kind, which the stylesheet matches w
 
 **Trade-offs.** The source picture with crop outlines is no longer shown. The colour hook depends
 on Streamlit's toast markup and a browser with `:has()`; without it toasts keep the plain look.
+
+## D55 — Moments the owner chooses, and no second download (2026-11-28)
+
+**Context.** A scene the owner wanted from a stream had no Short. A request could not be made, a
+failed download of several parts started over, and the free AI tier refused the ranking call
+during a real production, so the app picked the clips by its own scoring without saying so.
+
+**Decision.** A production takes requests: a time range used as typed, or words matched against
+the transcript (`core/wanted.py`). They are made first, as Shorts keyed `manual-<start>-<end>`.
+Times are those of the source video and are mapped through the stored part list; a time outside it
+downloads only that stretch as a second original of the link (`video_urls` key
+`youtube:<id>@<start>-<end>`, no migration). Parts are named by their window and kept after a
+failure. The ranking and scene calls wait 30, 60 and 120 s while rate limited, upload text waits
+once, and a run without AI ranking says so. YouTube's most-replayed graph is stored with new
+downloads, marked in the ranking prompt and worth up to 15 points when the AI did not rank.
+
+**Alternatives.** Finding a described scene with the AI uses the quota that already ran out.
+Joining a new section into the stored original would modify an original.
+
+**Trade-offs.** Word search finds only speech that was transcribed. A requested stretch across two
+downloaded parts is fetched again as a section. Waiting can add minutes to a run and cannot help
+when a daily quota is used up. Videos downloaded earlier have no replay graph.

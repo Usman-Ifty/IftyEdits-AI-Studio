@@ -1011,3 +1011,16 @@ streamer was chosen in 13, and the one clip with a moving camera shows the whole
 Upload page and a red toast were checked in a browser on the real library. Full suite with FFmpeg:
 1722 passed, 1 skipped (fewer than before because the split position setting and its test cases were removed); Ruff, format and mypy clean. **Not verified:** the new prompts and scene request against a real model, a new real
 production end to end, other videos' camera layouts, and a real upload.
+
+## Chosen moments, no second download, better picks (2026-11-28)
+
+Home takes moments by time or by words said, for a new link or a stored video; a failed download
+continues; a busy AI is asked again and a run without AI picks says so (D55).
+
+Full suite with FFmpeg: 1776 passed, 1 skipped; Ruff, format and mypy clean. In a browser on the
+real library, searching "mandy sink" listed the scenes with YouTube times, **Use** filled them and
+a missing permission tick was refused. The same request was rendered by the real worker on a copy
+of the library with AI off: one 90 s 1080x1920 Short with speaker, game and captions.
+**Not verified:** fetching a section or resuming a download from real YouTube, the waits against
+the real AI service, the replay graph on a real video, and the moment box's final button on the
+real library.

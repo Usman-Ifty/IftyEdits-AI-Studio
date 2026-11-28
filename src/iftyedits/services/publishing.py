@@ -466,7 +466,7 @@ class PublishingService:
                 source_title=url.title,
                 creator=url.uploader,
                 source_url=url.url,
-                source_id=url.source_key.split(":", 1)[-1],
+                source_id=url.source_key.split(":", 1)[-1].split("@", 1)[0],
             )
         if video is not None:
             return replace(

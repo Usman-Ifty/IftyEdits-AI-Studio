@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from iftyedits.core import metadata as md
 from iftyedits.core import prompts
 from iftyedits.core import usage as us
 from iftyedits.core.clip_models import ClipCandidate
-from iftyedits.core.errors import LlmError, LlmFormatError
+from iftyedits.core.errors import LlmError, LlmFormatError, LlmRateLimitError
 from iftyedits.core.models import StoredSegment, TranscriptSegment
 from iftyedits.core.protocols import TextModel
 from iftyedits.storage.originals import assert_safe_output_path
@@ -32,6 +32,26 @@ MAX_OUTPUT_TOKENS = 12000
 SUBTITLE_BATCH = 80
 CONTEXT_BEFORE_S = 30.0
 CONTEXT_AFTER_S = 30.0
+RATE_WAITS_S = (30.0, 60.0, 120.0)
+"""Extra waits for the two calls that decide which Shorts are made, when the AI is busy."""
+
+Wait = Callable[[float], None]
+
+
+def _patiently(model: TextModel, system: str, prompt: str, wait: Wait | None) -> str:
+    """``model.complete``, waiting and asking again while the service is rate limiting.
+
+    Without ``wait`` the first refusal is final.
+    """
+    waits = iter(RATE_WAITS_S if wait is not None else ())
+    while True:
+        try:
+            return model.complete(system, prompt, max_tokens=MAX_OUTPUT_TOKENS)
+        except LlmRateLimitError:
+            seconds = next(waits, None)
+            if seconds is None or wait is None:
+                raise
+            wait(seconds)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,9 +102,10 @@ def parse_picks(reply: str, keys: Sequence[str]) -> dict[str, Pick]:
 class ClipRanker:
     """Asks the model which suggestions would work best as Shorts on this channel."""
 
-    def __init__(self, settings: Settings, model: TextModel) -> None:
+    def __init__(self, settings: Settings, model: TextModel, wait: Wait | None = None) -> None:
         self.settings = settings
         self.model = model
+        self.wait = wait
 
     def rank(
         self,
@@ -92,8 +113,12 @@ class ClipRanker:
         source_title: str,
         candidates: Sequence[ClipCandidate],
         segments: Sequence[StoredSegment],
+        replayed: Collection[str] = (),
     ) -> dict[str, Pick]:
-        """Picks for the best-scoring candidates, stored for the pages. Empty on failure."""
+        """Picks for the best-scoring candidates, stored for the pages. Empty on failure.
+
+        ``replayed`` holds the keys of moments that viewers of the source video replayed a lot.
+        """
         asked = sorted(candidates, key=lambda c: c.rank)[:MAX_RANKED]
         if not asked:
             return {}
@@ -102,15 +127,14 @@ class ClipRanker:
             start, end = c.effective_start_s, c.effective_end_s
             text = " ".join(s.text for s in segments if s.end_s > start and s.start_s < end)
             loud = " (loud reaction)" if any("loudness" in m for m in c.methods) else ""
-            clips.append((number, end - start, text[:CLIP_TEXT_LIMIT] + loud))
+            hot = " (viewers replayed this a lot)" if c.key in replayed else ""
+            clips.append((number, end - start, text[:CLIP_TEXT_LIMIT] + loud + hot))
         prompt = prompts.picks_prompt(
             clips, source_title=source_title, channel=self.settings.channel_profile
         )
         try:
             with us.feature_scope("clip-picks"):
-                reply = self.model.complete(
-                    prompts.PICKS_SYSTEM, prompt, max_tokens=MAX_OUTPUT_TOKENS
-                )
+                reply = _patiently(self.model, prompts.PICKS_SYSTEM, prompt, self.wait)
             found = parse_picks(reply, [c.key for c in asked])
         except LlmError as exc:
             logger.warning("AI clip ranking skipped: %s", exc)
@@ -131,8 +155,9 @@ class ClipRanker:
 class SceneChooser:
     """Asks the model where each chosen Short should start and end."""
 
-    def __init__(self, model: TextModel) -> None:
+    def __init__(self, model: TextModel, wait: Wait | None = None) -> None:
         self.model = model
+        self.wait = wait
 
     def choose(
         self,
@@ -162,9 +187,7 @@ class SceneChooser:
         prompt = prompts.scenes_prompt(asked, source_title=source_title)
         try:
             with us.feature_scope("clip-scenes"):
-                reply = self.model.complete(
-                    prompts.SCENES_SYSTEM, prompt, max_tokens=MAX_OUTPUT_TOKENS
-                )
+                reply = _patiently(self.model, prompts.SCENES_SYSTEM, prompt, self.wait)
             rows = md.extract_json(reply).get("scenes")
         except LlmError as exc:
             logger.warning("AI clip boundaries skipped: %s", exc)

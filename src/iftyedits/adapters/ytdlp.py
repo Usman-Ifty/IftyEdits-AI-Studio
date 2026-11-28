@@ -171,6 +171,9 @@ class YtDlpDownloader:
             str(directory / f"{url.video_id}.%(ext)s"),
         ]
         self._fetch(args, url, progress, cancel)
+        expected = directory / f"{url.video_id}.mp4"
+        if expected.is_file():
+            return expected
         files = sorted(
             p
             for p in directory.iterdir()
@@ -233,28 +236,42 @@ class YtDlpDownloader:
                     progress((i + fraction) / total, f"Downloading part {i + 1} of {total}")
 
             step(0.0, "")
-            name = f"part{index:03d}"
-            args = [
-                "-f",
-                _PART_FORMAT,
-                "--merge-output-format",
-                "mp4",
-                "--download-sections",
-                f"*{start:.1f}-{end:.1f}",
-                "-o",
-                str(directory / f"{name}.%(ext)s"),
-            ]
-            self._fetch(args, url, step, cancel)
+            # named by what it holds, so a retry recognises the parts it already has
+            name = f"part-{round(start * 10)}-{round(end * 10)}"
             file = directory / f"{name}.mp4"
-            if not file.is_file():
-                raise SourceDownloadError(f"Part {index + 1} of the video was not downloaded.")
-            length = self._duration(file)
+            length = self._finished_length(file)
+            if length is None:
+                args = [
+                    "-f",
+                    _PART_FORMAT,
+                    "--merge-output-format",
+                    "mp4",
+                    "--download-sections",
+                    f"*{start:.1f}-{end:.1f}",
+                    "-o",
+                    str(directory / f"{name}.%(ext)s"),
+                ]
+                self._fetch(args, url, step, cancel)
+                if not file.is_file():
+                    raise SourceDownloadError(f"Part {index + 1} of the video was not downloaded.")
+                length = self._duration(file)
+            step(1.0, "")
             files.append(file)
             parts.append(Part(start, end, round(position, 3), round(position + length, 3)))
             position += length
         if not files:
             raise SourceDownloadError("No parts of the video were chosen.")
         return self._join(files, directory / f"{url.video_id}.mp4", cancel), parts
+
+    def _finished_length(self, file: Path) -> float | None:
+        """The length of a part kept from an earlier try, or None when it must be fetched."""
+        if not file.is_file():
+            return None
+        try:
+            return self._duration(file)
+        except SourceDownloadError:
+            file.unlink(missing_ok=True)
+            return None
 
     def _duration(self, file: Path) -> float:
         args = [str(self.ffprobe), "-v", "error", "-show_entries", "format=duration"]
@@ -284,9 +301,7 @@ class YtDlpDownloader:
             ) from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SourceDownloadError(f"The parts could not be joined: {exc}") from exc
-        for file in files:
-            file.unlink(missing_ok=True)
-        return target
+        return target  # the parts stay until the caller has stored the joined file
 
     def _fetch(
         self,
