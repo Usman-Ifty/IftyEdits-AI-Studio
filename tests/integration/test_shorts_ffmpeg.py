@@ -4,24 +4,35 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+import wave
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageChops, ImageStat
 
 from iftyedits.adapters.ffmpeg import FFmpeg
 from iftyedits.adapters.ffprobe import FFprobe
+from iftyedits.adapters.short_render import extract_frame, framed_still
 from iftyedits.config import Settings
 from iftyedits.core.errors import (
     ExternalToolError,
     InsufficientSpaceError,
     JobCancelledError,
     ShortConfigError,
+    ShortRenderError,
 )
 from iftyedits.core.framing import FaceBox
-from iftyedits.core.models import JobStatus, Video
-from iftyedits.core.shorts import AudioSettings, PolishSettings, ShortConfig
+from iftyedits.core.models import JobStatus, TranscriptSegment, Video
+from iftyedits.core.shorts import (
+    AudioSettings,
+    CaptionStyle,
+    PolishSettings,
+    ShortConfig,
+    apply_layout,
+    compute_crop,
+)
 from iftyedits.pipeline.jobs import RENDER_SHORT, JobQueue
 from iftyedits.pipeline.worker import Worker
 from iftyedits.services.ingest import IngestService, build_vault
@@ -441,3 +452,103 @@ def test_repeated_export_reuses_the_finished_file(
     files = list((settings.exports_dir / "shorts").rglob("*.mp4"))
     assert files == [one]
     _decode(ffmpeg, one)
+
+
+@pytest.mark.parametrize(("layout", "facecam"), [("full", None), ("split", (0.7, 0.0, 0.3, 0.35))])
+def test_layout_export_matches_the_preview(
+    make_short: Setup,
+    tmp_path: Path,
+    layout: str,
+    facecam: tuple[float, float, float, float] | None,
+) -> None:
+    """The finished file is laid out as the editor previews it."""
+    service, project = make_short("land.mp4")
+    config = replace(service.project(project).config, captions=CaptionStyle(enabled=False))
+    service.save_config(project, apply_layout(config, layout, facecam))
+    output = _run(service)
+    assert _probe(output)["w"] == 1080 and _probe(output)["h"] == 1920
+    tool = FFmpeg(service.settings.ffmpeg_path, 60, encoder="libx264")
+    video = service.videos.get(service.project(project).video_id)
+    assert video is not None
+    source = extract_frame(tool, service.original_path(video), 5.0, tmp_path / "source.png")
+    made = extract_frame(tool, output, 3.0, tmp_path / "made.png")
+    expected = framed_still(
+        Image.open(source),
+        compute_crop(1280, 720),
+        None,
+        CaptionStyle(enabled=False),
+        out_height=1920,
+        layout=layout,
+        facecam=facecam,
+    )
+    difference = ImageChops.difference(Image.open(made).convert("RGB"), expected)
+    assert max(ImageStat.Stat(difference).mean) < 12
+
+
+class _Translator:
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, str | None]] = []
+
+    def translate(
+        self, audio: Path, language: str | None, *, cancel: object = None
+    ) -> list[TranscriptSegment]:
+        with wave.open(str(audio), "rb") as handle:
+            assert (handle.getframerate(), handle.getnchannels()) == (16000, 1)
+            self.calls.append((handle.getnframes() / 16000, language))
+        return [
+            TranscriptSegment(0.5, 2.5, "  Hello   in English  "),
+            TranscriptSegment(3, 9, "Bye"),
+        ]
+
+
+def test_english_captions_are_translated_once_for_the_clip(
+    make_short: Setup, db_conn: sqlite3.Connection
+) -> None:
+    service, project = make_short("land.mp4")
+    db_conn.execute("UPDATE transcripts SET language = 'hi'")
+    db_conn.commit()
+    translator = _Translator()
+    service.translator = translator
+    config = service.save_config(
+        project, replace(service.project(project).config, caption_language="english")
+    )
+    video_id = service.project(project).video_id
+    assert service.translates(video_id, config) and service.cues(video_id, config) == []
+    _run(service)
+    assert len(translator.calls) == 1 and translator.calls[0][1] == "hi"
+    assert translator.calls[0][0] == pytest.approx(6.0, abs=0.1)
+    cues = service.cues(video_id, config)
+    assert [(c.start_s, c.end_s, c.text) for c in cues] == [
+        (0.5, 2.5, "Hello in English"),
+        (3.0, 6.0, "Bye"),  # never past the end of the clip
+    ]
+    position = service.caption_segments(video_id, config)[0].position
+    corrected = replace(config, text_overrides={position: "Fixed by hand"})
+    assert service.cues(video_id, corrected)[0].text == "Fixed by hand"
+    request = service.request_render(project, KIND_EXPORT, force=True)
+    service.run_render(request.render.id)
+    assert len(translator.calls) == 1  # the stored translation is reused
+
+
+def test_english_speech_is_not_translated(make_short: Setup, db_conn: sqlite3.Connection) -> None:
+    service, project = make_short("land.mp4")
+    db_conn.execute("UPDATE transcripts SET language = 'en'")
+    db_conn.commit()
+    config = replace(service.project(project).config, caption_language="english")
+    video_id = service.project(project).video_id
+    assert not service.translates(video_id, config)
+    assert service.cues(video_id, config)
+
+
+def test_missing_translator_fails_the_render_clearly(
+    make_short: Setup, db_conn: sqlite3.Connection
+) -> None:
+    service, project = make_short("land.mp4")
+    db_conn.execute("UPDATE transcripts SET language = 'hi'")
+    db_conn.commit()
+    service.save_config(
+        project, replace(service.project(project).config, caption_language="english")
+    )
+    request = service.request_render(project, KIND_EXPORT)
+    with pytest.raises(ShortRenderError, match="English captions"):
+        service.run_render(request.render.id)

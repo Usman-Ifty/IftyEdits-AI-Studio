@@ -17,6 +17,25 @@ TONES = {
     "muted": ("#8C97B2", "rgba(140, 151, 178, 0.14)"),
 }
 
+TOAST_MARK = "#ie-toast-"
+"""A toast starts with an empty link to this plus its kind (see ``ui.notify``)."""
+TOAST_TONES = {"error": "bad", "success": "good", "warning": "warn", "info": "info"}
+
+
+def toast_css() -> str:
+    """Border, tint and icon colour for each kind of toast."""
+    rules = [f'[data-testid="stToast"] a[href^="{TOAST_MARK}"] {{ display: none; }}']
+    for kind, tone in TOAST_TONES.items():
+        colour = TONES[tone][0]
+        toast = f'[data-testid="stToast"]:has(a[href="{TOAST_MARK}{kind}"])'
+        rules.append(
+            f"{toast} {{ border: 1px solid {colour}; border-left: 6px solid {colour}; "
+            f"background: linear-gradient(90deg, {colour}33, #101727 70%); }}"
+        )
+        rules.append(f'{toast} [data-testid="stToastDynamicIcon"] {{ color: {colour}; }}')
+    return "\n".join(rules)
+
+
 CSS = """
 <style>
 .block-container { padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1280px; }
@@ -37,6 +56,10 @@ div[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 14px; }
 }
 .stButton > button, .stFormSubmitButton > button { border-radius: 10px; }
 .stButton > button p, .stFormSubmitButton > button p { white-space: normal; }
+/* Checkbox sentences must be readable in full: they are statements the owner agrees to. */
+[data-testid="stCheckbox"] .stMarkdownEllipsis, [data-testid="stCheckbox"] .stMarkdownEllipsis p {
+  white-space: normal; overflow: visible; text-overflow: clip;
+}
 .stButton > button:disabled, .stFormSubmitButton > button:disabled {
   opacity: .45; filter: grayscale(.7);
 }
@@ -116,6 +139,7 @@ code, pre { overflow-wrap: anywhere; white-space: pre-wrap !important; }
   [data-testid="stImage"] img {
     max-height: 360px; width: auto !important; margin: 0 auto; display: block;
   }
+  [data-testid="stFullScreenFrame"] > div { width: 100%; }
   .ie-hero { padding: 14px 16px; }
   .ie-hero h1 { font-size: 1.35rem; }
 }
@@ -129,7 +153,7 @@ code, pre { overflow-wrap: anywhere; white-space: pre-wrap !important; }
   .ie-hero, .ie-card, .ie-empty, .ie-pill { animation: none; transition: none; }
 }
 </style>
-"""
+""".replace("</style>", toast_css() + "\n</style>")
 
 
 def pill(text: str, tone: str = "muted") -> str:
@@ -247,7 +271,7 @@ def brand() -> str:
     """The sidebar logo block."""
     return (
         '<div class="ie-brand"><div class="ie-logo">I</div><div>'
-        '<div class="ie-name">IftyEdits</div><div class="ie-sub">AI Shorts Studio</div>'
+        '<div class="ie-name">IftyClips</div><div class="ie-sub">Long videos to Shorts</div>'
         "</div></div>"
     )
 

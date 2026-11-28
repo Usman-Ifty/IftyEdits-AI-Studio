@@ -58,7 +58,7 @@ def _button(app: AppTest, label: str) -> Any:
 
 def test_no_suggestions_shows_guidance(app_env: None) -> None:
     app = _run()
-    assert any("No clip suggestions yet" in i.value for i in app.info)
+    assert any("No clips yet" in i.value for i in app.info)
 
 
 def test_page_opens_a_project_and_leaves_the_suggestion_unchanged(
@@ -97,3 +97,33 @@ def test_other_pages_still_render_after_editor_added(app_env: None, video: Video
         app = AppTest.from_file(str(APP / "views" / page), default_timeout=60)
         app.run()
         assert not app.exception, (page, [e.value for e in app.exception])
+
+
+def test_split_layout_is_saved_and_a_hidden_crop_survives(
+    app_env: None, db_conn: sqlite3.Connection, video: Video
+) -> None:
+    _analyse(db_conn, video)
+    app = _run()
+    next(s for s in app.slider if s.label == "Left to right").set_value(80)
+    app.run()
+    next(r for r in app.radio if r.label == "View").set_value("split")
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert not [s for s in app.slider if s.label == "Left to right"]
+    next(s for s in app.selectbox if s.label == "Language").set_value("english")
+    app.run()
+    _button(app, "Save").click()
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    saved = ShortRepository(db_conn).list_projects(video.id)[0].config
+    assert saved.layout == "split" and saved.facecam == (0.7, 0.0, 0.3, 0.35)
+    assert saved.crop_position == 0.8 and saved.caption_language == "english"
+    assert saved.captions.position == 0.5
+    next(r for r in app.radio if r.label == "View").set_value("crop")
+    app.run()
+    assert next(s for s in app.slider if s.label == "Left to right").value == 80
+    _button(app, "Save").click()
+    app.run()
+    back = ShortRepository(db_conn).list_projects(video.id)[0].config
+    assert back.layout == "crop" and back.crop_position == 0.8 and back.facecam is None
+    assert back.captions.position == 0.68

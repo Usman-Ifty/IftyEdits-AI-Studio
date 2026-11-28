@@ -32,17 +32,21 @@ from iftyedits.pipeline.jobs import JobQueue
 from iftyedits.services.preferences import Preferences
 from iftyedits.storage.ai import AiRepository
 from iftyedits.storage.db import open_database, schema_version
-from iftyedits.ui import theme, youtube_panel
+from iftyedits.ui import notify, theme, youtube_panel
 from iftyedits.ui.formatting import human_size
 
 settings = Settings.from_env()
 prefs = Preferences(settings.data_dir)
 
 
+LOCAL = is_local(settings.llm_base_url)
+OTHER_NAME = (
+    "Local model (Ollama)" if LOCAL else f"Online model ({endpoint_host(settings.llm_base_url)})"
+)
 MODE_LABELS = {
-    ai_us.MODE_OLLAMA: "Local model only (Ollama)",
+    ai_us.MODE_OLLAMA: "Local model only (Ollama)" if LOCAL else f"{OTHER_NAME} only",
     ai_us.MODE_CLAUDE: "Claude only",
-    ai_us.MODE_HYBRID: "Hybrid: Claude first, local model as fallback",
+    ai_us.MODE_HYBRID: f"Hybrid: Claude first, {'local' if LOCAL else 'online'} model as fallback",
 }
 
 
@@ -70,11 +74,17 @@ def _ai_panel(conn: sqlite3.Connection) -> None:
     )
     if mode == ai_us.MODE_HYBRID:
         st.info(
-            "Hybrid is your explicit permission to use the local model when Claude cannot "
+            "Hybrid is your explicit permission to use the other model when Claude cannot "
             "answer. Every result says which provider wrote it."
         )
-    if mode == ai_us.MODE_OLLAMA:
-        st.caption("Nothing is sent to Anthropic in this mode.")
+    if mode == ai_us.MODE_OLLAMA and LOCAL:
+        st.caption("Nothing is sent to an online AI service in this mode.")
+    elif mode == ai_us.MODE_OLLAMA:
+        st.warning(
+            f"This is an online service. Clip transcripts are sent to "
+            f"{endpoint_host(settings.llm_base_url)}. Free tiers may use them to improve the "
+            "provider's products."
+        )
     else:
         st.warning(
             "Claude is an online service. Clip transcripts are sent to Anthropic whenever you "
@@ -104,7 +114,7 @@ def _ai_panel(conn: sqlite3.Connection) -> None:
                 "API access: you need an API key and API billing at console.anthropic.com."
             )
     with right:
-        st.markdown("**Local model (Ollama)**")
+        st.markdown(f"**{OTHER_NAME}**")
         st.markdown(
             theme.pill(
                 "Model named, not tested" if local_problem is None else "Not configured",
@@ -114,7 +124,7 @@ def _ai_panel(conn: sqlite3.Connection) -> None:
         )
         st.caption(f"Model: {settings.llm_model or '(not set)'}")
         st.caption(f"Endpoint: {endpoint_host(settings.llm_base_url)}")
-        if not is_local(settings.llm_base_url):
+        if not LOCAL:
             st.warning("This endpoint is not on your computer.")
         if st.button("Check local connection", key="ai_probe"):
             st.session_state["ai_probe_result"] = probe_ollama(settings)
@@ -182,7 +192,7 @@ def _ai_panel(conn: sqlite3.Connection) -> None:
     state = month_budget(repo, config)
     st.markdown(f"**Usage this month ({month})**")
     if state.level in ("reached", "unenforceable"):
-        st.error(state.message)
+        notify.error_once(state.message)
     elif state.level == "warning":
         st.warning(state.message)
     else:
@@ -199,12 +209,12 @@ def _ai_panel(conn: sqlite3.Connection) -> None:
             "Estimated cost": f"${cost:.4f}" if cost is not None else "unknown (no prices set)",
         },
         {
-            "Provider": "Local model (Ollama)",
+            "Provider": OTHER_NAME,
             "Requests": local_totals.calls,
             "No token count": local_totals.calls_without_usage,
             "Input tokens": _tokens(local_totals.input_tokens),
             "Output tokens": _tokens(local_totals.output_tokens),
-            "Estimated cost": "no charge",
+            "Estimated cost": "no charge" if LOCAL else "see the provider",
         },
     ]
     st.dataframe(usage_rows, hide_index=True, width="stretch")
@@ -255,7 +265,7 @@ with tab_storage:
     c2.metric("Total disk", human_size(usage.total))
     c3.metric("Minimum free to import", human_size(settings.min_free_bytes))
     if usage.free < settings.min_free_bytes:
-        st.error("Free space is below the minimum, so new imports will be refused.")
+        notify.error_once("Free space is below the minimum, so new imports will be refused.")
     st.code(
         f"data      {settings.data_dir}\n"
         f"originals {settings.originals_dir}  (read-only vault)\n"
@@ -266,7 +276,10 @@ with tab_storage:
         language="text",
         wrap_lines=True,
     )
-    st.caption("The studio never deletes originals automatically, even when space is low.")
+    st.caption(
+        "The studio never deletes originals automatically, even when space is low. "
+        "You can move videos to the Trash on My Shorts."
+    )
     shown = not prefs.get("welcome_dismissed")
     welcome = st.toggle(
         "Show the welcome card on the Dashboard (when no videos exist)",
@@ -304,7 +317,9 @@ with tab_processing:
         hide_index=True,
         width="stretch",
     )
-    st.caption("Per-run options (clip count, minimum score, caption style) are on Create Shorts.")
+    st.caption(
+        "Per-run options (clip count, layout, subtitle style) are on Home, under More options."
+    )
 
 with tab_ai, closing(open_database(settings.db_path)) as conn:
     _ai_panel(conn)

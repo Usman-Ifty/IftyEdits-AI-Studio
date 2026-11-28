@@ -25,7 +25,18 @@ SCOPES = (
 """``upload`` creates videos; ``readonly`` only lets us show which channel will receive them."""
 
 ALLOWED_VISIBILITY = ("private", "unlisted")
-DEFAULT_CATEGORY_ID = "22"  # "People & Blogs"; the owner can change it in YouTube Studio
+DEFAULT_CATEGORY_ID = "22"  # "People & Blogs"
+CATEGORIES = {
+    "22": "People & Blogs",
+    "20": "Gaming",
+    "24": "Entertainment",
+    "23": "Comedy",
+    "27": "Education",
+    "17": "Sports",
+    "10": "Music",
+    "28": "Science & Technology",
+}
+"""The YouTube categories this studio offers, by their API id."""
 
 TITLE_MAX = 100
 DESCRIPTION_MAX_BYTES = 5000
@@ -76,11 +87,14 @@ class UploadDetails:
     made_for_kids: bool
     channel_id: str
     channel_title: str
+    category_id: str = DEFAULT_CATEGORY_ID
 
     def to_dict(self) -> dict[str, object]:
         """Plain dict for storage and display."""
         data = asdict(self)
         data["tags"] = list(self.tags)
+        if self.category_id == DEFAULT_CATEGORY_ID:
+            del data["category_id"]  # approvals made before categories existed stay valid
         return data
 
     def fingerprint(self) -> str:
@@ -104,6 +118,8 @@ def validate(details: UploadDetails) -> list[str]:
         problems.append("The description contains < or >, which YouTube does not accept.")
     if sum(len(t) for t in details.tags) + len(details.tags) > TAGS_MAX_CHARS:
         problems.append(f"The search tags are longer than {TAGS_MAX_CHARS} characters in total.")
+    if details.category_id not in CATEGORIES:
+        problems.append("Choose a category from the list.")
     if details.visibility not in ALLOWED_VISIBILITY:
         problems.append(
             "Only Private or Unlisted uploads are supported. The studio never publishes; "
@@ -118,16 +134,22 @@ def validate(details: UploadDetails) -> list[str]:
     return problems
 
 
-def video_resource(
-    details: UploadDetails, category_id: str = DEFAULT_CATEGORY_ID
-) -> dict[str, object]:
+def category_id_for(name: str) -> str:
+    """The id of a category written as words ("gaming"), else an empty string."""
+    wanted = name.strip().casefold()
+    return next(
+        (key for key, label in CATEGORIES.items() if wanted and wanted in label.casefold()), ""
+    )
+
+
+def video_resource(details: UploadDetails) -> dict[str, object]:
     """The ``videos.insert`` request body for an approved upload."""
     return {
         "snippet": {
             "title": details.title,
             "description": details.description,
             "tags": list(details.tags),
-            "categoryId": category_id,
+            "categoryId": details.category_id,
         },
         "status": {
             "privacyStatus": details.visibility,

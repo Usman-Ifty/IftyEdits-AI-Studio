@@ -183,6 +183,14 @@ class ShortRepository:
         if cursor.rowcount == 0:
             raise ShortConfigError("That Short project no longer exists")
 
+    def rename(self, project_id: int, title: str) -> None:
+        """Store a new title."""
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE short_projects SET title = ?, updated_at = ? WHERE id = ?",
+                (title, utc_now(), project_id),
+            )
+
     # ------------------------------------------------------------------ renders
 
     def get_render(self, render_id: int) -> ShortRender | None:

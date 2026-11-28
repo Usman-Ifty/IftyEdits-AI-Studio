@@ -11,7 +11,7 @@ Order of operations for one file:
 5. Probe the vault copy and record everything in one database transaction.
 
 If step 5 cannot write to the database the vault copy is kept and
-:meth:`IngestService.reconcile` adopts it later. Originals are never deleted.
+:meth:`IngestService.reconcile` adopts it later. Ingest never deletes originals.
 """
 
 from __future__ import annotations

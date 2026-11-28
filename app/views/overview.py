@@ -18,7 +18,7 @@ from iftyedits.storage.db import open_database
 from iftyedits.storage.processing import ProcessingRepository
 from iftyedits.storage.transcripts import TranscriptRepository
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import theme
+from iftyedits.ui import notify, theme
 from iftyedits.ui.formatting import (
     JOB_KIND_LABELS,
     human_duration,
@@ -68,7 +68,7 @@ if not videos and not prefs.get("welcome_dismissed"):
     with st.container(border=True):
         st.markdown("#### New here?")
         st.write(
-            "Open Create Shorts, press **Produce Shorts**, and the studio does the rest. "
+            "Open Home, press **Get Shorts**, and the studio does the rest. "
             "Guides & Help explains each step."
         )
         link("views/getting_started.py", "Read the guide", ":material/help:")
@@ -80,11 +80,12 @@ go_create, go_watch = st.columns(2)
 with go_create, st.container(border=True):
     st.markdown("#### 1. Make Shorts")
     st.caption("Paste a link or add a video file.")
-    link("views/import_videos.py", "Create Shorts", ":material/add_circle:")
+    link("views/import_videos.py", "Import", ":material/add_circle:")
 with go_watch, st.container(border=True):
     st.markdown("#### 2. Watch and upload")
     st.caption("Your finished Shorts, ready to check.")
-    link("views/exports.py", "Finished Shorts", ":material/movie:")
+    link("views/exports.py", "My Shorts", ":material/movie:")
+    link("views/upload.py", "Upload", ":material/cloud_upload:")
 
 if not workers:
     st.warning(
@@ -117,7 +118,7 @@ def live_activity(seen: int) -> None:
 if active:
     live_activity(active)
 if failed:
-    st.error(f"{failed} video(s) have a failed preparation stage. See My Videos.")
+    notify.error_once(f"{failed} video(s) have a failed preparation stage. See My Videos.")
 elif videos and prepared < len(videos):
     st.info(f"{len(videos) - prepared} video(s) still need media preparation (My Videos).")
 
@@ -140,7 +141,7 @@ with left:
 with right:
     st.subheader("Recent exports")
     if not productions:
-        st.caption("Finished Shorts appear here after a production.")
+        st.caption("Finished Shorts will appear here after a production.")
     for job in productions[:3]:
         result = job.result or {}
         ok, total = int(result.get("succeeded", 0)), len(result.get("clips", []))

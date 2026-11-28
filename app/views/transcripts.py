@@ -18,7 +18,7 @@ from iftyedits.services.transcription import transcription_blocker
 from iftyedits.storage.db import open_database
 from iftyedits.storage.transcripts import TranscriptRepository
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import chrome
+from iftyedits.ui import chrome, notify
 from iftyedits.ui.formatting import (
     highlight_snippet,
     human_size,
@@ -115,7 +115,7 @@ def download_status() -> None:
     failed = [j for j in recent if j.status is JobStatus.FAILED][:1]
     for job in failed:
         if store.status(str(job.payload.get("model"))).state is not ModelState.INSTALLED:
-            st.error(f"Last download of {job.payload.get('model')} failed: {job.error}")
+            notify.error_once(f"Last download of {job.payload.get('model')} failed: {job.error}")
 
 
 def download_controls() -> None:
@@ -171,7 +171,7 @@ with closing(open_database(settings.db_path)) as conn:
     }
 
 if not videos:
-    st.info("No videos imported yet. Open Create Shorts to add some.")
+    st.info("No videos imported yet. Open Import (Show all tools) to add some.")
     chrome.halt()
 
 labels = {f"#{v.id}  {v.original_filename}": v for v in videos}
@@ -197,7 +197,7 @@ def transcription_status(video: Video) -> None:
         _worker_warning(workers, active)
         _cancel_button(active, "Cancel transcription")
     elif latest is not None and latest.status is JobStatus.FAILED:
-        st.error(
+        notify.error_once(
             f"Transcription job {latest.id} failed ({utc_short(latest.finished_at)} UTC): "
             f"{latest.error}"
         )

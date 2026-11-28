@@ -128,6 +128,7 @@ External processes: use `subprocess.run([...])` with an argument list and explic
 - A failed database write must not destroy an already-imported original.
 - Detect and recover from interrupted imports without creating misleading database records.
 - Do not automatically delete original media, even when storage is low.
+- One exception to the two rules above, approved by the owner on 2026-11-28 (decision D51): when the owner picks videos in the app and confirms, the app's own vault copy may be moved to the macOS Trash together with that video's generated files. Never automatic, never permanent erasure, and never the owner's own source files.
 - Never store credentials, API keys, OAuth tokens or secrets in Git.
 - Never upload to YouTube or another service without explicit user approval for that upload.
 - Never publish, schedule or make a video public automatically.
@@ -143,7 +144,7 @@ How the current code enforces these rules (`storage/originals.py`, `services/ing
 - Imports are independent byte copies, hashed with SHA-256 in the same pass as the copy. The import is rejected if the source's size or modification time changes during the copy.
 - Copies are written to `data/staging/`, made read-only (mode `0444`) and moved into `data/originals/<sha[:2]>/` under a lock. An existing vault file is never replaced.
 - Generated output must live under `data/derived/` or `data/exports/` and pass `assert_safe_output_path()` before it is written.
-- Automatic cleanup is limited to abandoned `*.partial` files in `data/staging/`. Nothing automated touches `data/originals/`.
+- Automatic cleanup is limited to abandoned `*.partial` files in `data/staging/`. Nothing automated touches `data/originals/`; only the confirmed delete in `services/deletion.py` moves a vault copy, to the Trash.
 - If the database write fails, the vault copy is kept and `iftyedits reconcile` records it.
 - Streamlit binds to `127.0.0.1` by default. Any future local server must do the same.
 

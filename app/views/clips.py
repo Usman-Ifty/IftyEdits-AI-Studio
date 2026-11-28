@@ -15,7 +15,7 @@ from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.db import open_database
 from iftyedits.storage.transcripts import TranscriptRepository
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import chrome
+from iftyedits.ui import chrome, notify
 from iftyedits.ui.clips import (
     DECISION_FILTERS,
     SORT_OPTIONS,
@@ -89,7 +89,7 @@ def analysis_status(video: Video) -> None:
             st.warning("No worker is running. Start `uv run iftyedits worker`.")
         _cancel_button(active)
     elif latest is not None and latest.status is JobStatus.FAILED:
-        st.error(
+        notify.error_once(
             f"Analysis job {latest.id} failed ({utc_short(latest.finished_at)} UTC): {latest.error}"
         )
     elif latest is not None and latest.status is JobStatus.CANCELLED:
@@ -118,7 +118,7 @@ def transcription_status(video: Video) -> None:
             st.warning("No worker is running. Start `uv run iftyedits worker`.")
         return
     if latest is not None and latest.status is JobStatus.FAILED:
-        st.error(f"Transcription job {latest.id} failed: {latest.error}")
+        notify.error_once(f"Transcription job {latest.id} failed: {latest.error}")
     if st.button("Transcribe this video", key=f"clips-transcribe-{video.id}", type="primary"):
         language = settings.transcription_language
         with closing(open_database(settings.db_path)) as conn:
@@ -136,7 +136,7 @@ with closing(open_database(settings.db_path)) as conn:
     analyses = ClipRepository(conn).current_by_video()
 
 if not videos:
-    st.info("No videos imported yet. Open Create Shorts to add some.")
+    st.info("No videos imported yet. Open Import (Show all tools) to add some.")
     chrome.halt()
 
 labels = {f"#{v.id}  {v.original_filename}": v for v in videos}

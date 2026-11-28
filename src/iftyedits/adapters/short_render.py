@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 from iftyedits.adapters.caption_render import cue_states as _cue_states
 from iftyedits.adapters.caption_render import render_cue
@@ -25,11 +25,17 @@ from iftyedits.core.captions import CaptionCue
 from iftyedits.core.errors import ExternalToolError, ShortRenderError
 from iftyedits.core.protocols import MediaProber, MediaTranscoder
 from iftyedits.core.shorts import (
+    LAYOUT_FULL,
+    LAYOUT_SPLIT,
     OUTPUT_SIZES,
     QUALITY_CRF,
+    Box,
     CaptionStyle,
     CropGeometry,
     ShortConfig,
+    SplitFrame,
+    compose_full,
+    compose_split,
     crop_x_expression,
 )
 
@@ -37,6 +43,10 @@ DURATION_TOLERANCE_S = 0.5
 AV_DRIFT_TOLERANCE_S = 0.5
 PREVIEW_CRF = 28
 _BASE_BITRATE_1080 = {"high": 14_000_000, "balanced": 9_000_000, "small": 6_000_000}
+BACKDROP_SHRINK = 4
+"""The blurred backdrop is made at a quarter size, which is quick and looks the same."""
+BACKDROP_BLUR = 8
+BACKDROP_DIM = 0.15
 
 
 def target_fps(source_fps: float | None) -> int:
@@ -132,22 +142,85 @@ def _crop_step(config: ShortConfig, crop: CropGeometry) -> str:
     return f"crop={crop.width}:{crop.height}:{crop.x}:{crop.y}"
 
 
+def _whole_picture_graph(
+    picture: Box, out_w: int, out_h: int, fps: int, finish: Sequence[str]
+) -> str:
+    """The blurred backdrop with the whole picture laid on it."""
+    graph = (
+        f"[0:v:0]fps={fps},split=2[bg0][fg0];"
+        f"{_backdrop(out_w, out_h)};"
+        f"[fg0]scale={picture.width}:{picture.height}:flags=lanczos,setsar=1[fg];"
+    )
+    place = f"[bg][fg]overlay={picture.x}:{picture.y}"
+    return graph + ",".join([place, "setsar=1", *finish]) + "[base]"
+
+
+def _backdrop(out_w: int, out_h: int) -> str:
+    """``[bg0]`` filled over the screen, blurred and dimmed, as ``[bg]``."""
+    small_w = out_w // BACKDROP_SHRINK // 2 * 2
+    small_h = out_h // BACKDROP_SHRINK // 2 * 2
+    return (
+        f"[bg0]scale={small_w}:{small_h}:force_original_aspect_ratio=increase,"
+        f"crop={small_w}:{small_h},gblur=sigma={BACKDROP_BLUR},"
+        f"eq=brightness=-{BACKDROP_DIM},scale={out_w}:{out_h},setsar=1[bg]"
+    )
+
+
+def _split_graph(plan: SplitFrame, fps: int, finish: Sequence[str]) -> str:
+    """The face camera panel stacked on the game panel, over a backdrop if room is left."""
+    if plan.rest:
+        graph = f"[0:v:0]fps={fps},split=3[cam0][game0][bg0];{_backdrop(plan.out_w, plan.out_h)};"
+    else:
+        graph = f"[0:v:0]fps={fps},split=2[cam0][game0];"
+    for name, box, height in (
+        ("cam", plan.cam_source, plan.cam_h),
+        ("game", plan.game_source, plan.game_h),
+    ):
+        graph += (
+            f"[{name}0]crop={box.width}:{box.height}:{box.x}:{box.y},"
+            f"scale={plan.out_w}:{height}:flags=lanczos,setsar=1[{name}];"
+        )
+    if plan.rest:
+        graph += "[bg][cam]overlay=0:0[top];"
+        stack = f"[top][game]overlay=0:{plan.cam_h}"
+    else:
+        stack = "[cam][game]vstack"
+    return graph + ",".join([stack, "setsar=1", *finish]) + "[base]"
+
+
 def _video_chain(
     config: ShortConfig, crop: CropGeometry, fps: int, has_captions: bool, duration_s: float
 ) -> str:
-    steps = [
-        f"fps={fps}",
-        _crop_step(config, crop),
-        f"scale={crop.out_w}:{crop.out_h}:flags=lanczos",
-        "setsar=1",
-    ]
     polish = config.polish
+    finish: list[str] = []
     if polish.has_color_change:
-        steps.append(
+        finish.append(
             f"eq=brightness={polish.brightness:.3f}:contrast={polish.contrast:.3f}"
             f":saturation={polish.saturation:.3f}"
         )
-    graph = "[0:v:0]" + ",".join(steps) + "[base]"
+    if config.layout == LAYOUT_SPLIT and config.facecam is not None:
+        split = compose_split(
+            crop.source_w,
+            crop.source_h,
+            config.facecam,
+            crop.out_w,
+            crop.out_h,
+            reach=config.facecam_reach,
+            side=config.side_cam,
+        )
+        graph = _split_graph(split, fps, finish)
+    elif config.layout == LAYOUT_FULL:
+        picture = compose_full(crop.source_w, crop.source_h, crop.out_w, crop.out_h)
+        graph = _whole_picture_graph(picture, crop.out_w, crop.out_h, fps, finish)
+    else:
+        steps = [
+            f"fps={fps}",
+            _crop_step(config, crop),
+            f"scale={crop.out_w}:{crop.out_h}:flags=lanczos",
+            "setsar=1",
+            *finish,
+        ]
+        graph = "[0:v:0]" + ",".join(steps) + "[base]"
     last = "base"
     if has_captions:
         graph += ";[base][1:v]overlay=0:0:eof_action=pass:format=auto[lay]"
@@ -327,6 +400,71 @@ def crop_guide(frame: Image.Image, crop: CropGeometry) -> Image.Image:
     return out.convert("RGB")
 
 
+def split_guide(frame: Image.Image, plan: SplitFrame, source_w: int) -> Image.Image:
+    """The source frame with both windows of the split layout outlined.
+
+    Yellow is the face camera (top of the Short), blue the game picture (bottom).
+    """
+    out = frame.convert("RGB")
+    scale = out.width / source_w
+    draw = ImageDraw.Draw(out)
+    for box, colour in ((plan.cam_source, (255, 212, 0)), (plan.game_source, (0, 229, 255))):
+        draw.rectangle(
+            (
+                round(box.x * scale),
+                round(box.y * scale),
+                round((box.x + box.width) * scale) - 1,
+                round((box.y + box.height) * scale) - 1,
+            ),
+            outline=colour,
+            width=max(2, out.width // 240),
+        )
+    return out
+
+
+def _part(source: Image.Image, box: Box, size: tuple[int, int]) -> Image.Image:
+    cut = source.crop((box.x, box.y, box.x + box.width, box.y + box.height))
+    return cut.resize(size, Image.Resampling.LANCZOS)
+
+
+def _split_still(frame: Image.Image, plan: SplitFrame) -> Image.Image:
+    """The preview twin of :func:`_split_graph`."""
+    source = frame.convert("RGB")
+    if plan.rest:
+        screen = _backdrop_still(source, plan.out_w, plan.out_h)
+    else:
+        screen = Image.new("RGB", (plan.out_w, plan.out_h))
+    screen.paste(_part(source, plan.cam_source, (plan.out_w, plan.cam_h)), (0, 0))
+    screen.paste(_part(source, plan.game_source, (plan.out_w, plan.game_h)), (0, plan.cam_h))
+    return screen
+
+
+def _backdrop_still(source: Image.Image, out_w: int, out_h: int) -> Image.Image:
+    """The preview twin of :func:`_backdrop`."""
+    small = (out_w // BACKDROP_SHRINK, out_h // BACKDROP_SHRINK)
+    cover = max(small[0] / source.width, small[1] / source.height)
+    filled = source.resize(
+        (max(small[0], round(source.width * cover)), max(small[1], round(source.height * cover))),
+        Image.Resampling.BILINEAR,
+    )
+    left, top = (filled.width - small[0]) // 2, (filled.height - small[1]) // 2
+    backdrop = filled.crop((left, top, left + small[0], top + small[1]))
+    backdrop = backdrop.filter(ImageFilter.GaussianBlur(BACKDROP_BLUR))
+    backdrop = ImageEnhance.Brightness(backdrop).enhance(1.0 - BACKDROP_DIM)
+    return backdrop.resize((out_w, out_h), Image.Resampling.BILINEAR)
+
+
+def _whole_picture_still(frame: Image.Image, picture: Box, out_w: int, out_h: int) -> Image.Image:
+    """The preview twin of :func:`_whole_picture_graph`."""
+    source = frame.convert("RGB")
+    screen = _backdrop_still(source, out_w, out_h)
+    screen.paste(
+        source.resize((picture.width, picture.height), Image.Resampling.LANCZOS),
+        (picture.x, picture.y),
+    )
+    return screen
+
+
 def framed_still(
     frame: Image.Image,
     crop: CropGeometry,
@@ -335,19 +473,34 @@ def framed_still(
     *,
     out_height: int = 960,
     active_word: int | None = None,
+    layout: str = "crop",
+    facecam: tuple[float, float, float, float] | None = None,
+    reach: tuple[float, float, float, float] | None = None,
+    side: tuple[float, float, float, float] | None = None,
 ) -> Image.Image:
-    """What the Short looks like at this frame: cropped, scaled, with the caption drawn on."""
-    sx = frame.width / crop.source_w
-    sy = frame.height / crop.source_h
-    box = (
-        round(crop.x * sx),
-        round(crop.y * sy),
-        round((crop.x + crop.width) * sx),
-        round((crop.y + crop.height) * sy),
-    )
+    """What the Short looks like at this frame: framed, scaled, with the caption drawn on."""
     out_w = round(out_height * 9 / 16)
     out_w -= out_w % 2
-    picture = frame.convert("RGB").crop(box).resize((out_w, out_height), Image.Resampling.LANCZOS)
+    if layout == LAYOUT_SPLIT and facecam is not None:
+        split = compose_split(
+            frame.width, frame.height, facecam, out_w, out_height, reach=reach, side=side
+        )
+        picture = _split_still(frame, split)
+    elif layout == LAYOUT_FULL:
+        placed = compose_full(frame.width, frame.height, out_w, out_height)
+        picture = _whole_picture_still(frame, placed, out_w, out_height)
+    else:
+        sx = frame.width / crop.source_w
+        sy = frame.height / crop.source_h
+        box = (
+            round(crop.x * sx),
+            round(crop.y * sy),
+            round((crop.x + crop.width) * sx),
+            round((crop.y + crop.height) * sy),
+        )
+        picture = (
+            frame.convert("RGB").crop(box).resize((out_w, out_height), Image.Resampling.LANCZOS)
+        )
     if cue is not None and style.enabled:
         overlay, _ = render_cue(cue, style, (out_w, out_height), active_word=active_word)
         picture = Image.alpha_composite(picture.convert("RGBA"), overlay).convert("RGB")

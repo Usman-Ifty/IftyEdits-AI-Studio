@@ -12,17 +12,31 @@ never touched. A cancelled job stops between steps and keeps what is finished.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from iftyedits.core.clip_models import ClipCandidate, ClipDecision
 from iftyedits.core.errors import ClipAnalysisError, IftyEditsError, JobCancelledError
+from iftyedits.core.highlights import crosses_join
+from iftyedits.core.models import StoredSegment
+from iftyedits.core.moments import Limits, part_around, separate, widen
 from iftyedits.core.protocols import CancelToken
-from iftyedits.core.shorts import CAPTION_PRESETS, CaptionStyle, ShortConfig
+from iftyedits.core.shorts import (
+    CAPTION_LANGUAGES,
+    CAPTION_PRESETS,
+    CAPTIONS_ENGLISH,
+    LAYOUT_CROP,
+    LAYOUT_FULL,
+    LAYOUT_SPLIT,
+    CaptionStyle,
+    ShortConfig,
+    apply_layout,
+)
+from iftyedits.services.ai_clips import SceneChooser
 from iftyedits.services.shorts import ShortService
 from iftyedits.storage.clips import ClipRepository
-from iftyedits.storage.shorts import KIND_EXPORT
+from iftyedits.storage.shorts import KIND_EXPORT, ShortProject
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +53,8 @@ STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
 STATUS_SKIPPED = "skipped"
 STATUS_SELECTED = "selected"
+LAYOUT_AUTO = "auto"
+LAYOUT_CHOICES = (LAYOUT_AUTO, LAYOUT_SPLIT, LAYOUT_FULL, LAYOUT_CROP)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +73,12 @@ class ProductionOptions:
     """Selected Shorts must be at least this far apart (no near-identical moments)."""
     review_only: bool = False
     """Choose the clips and stop before rendering, so they can be reviewed first."""
+    layout: str = LAYOUT_AUTO
+    """``"auto"``: a video with a face camera shows that camera on top and the game below, any
+    other video is cropped to fill the screen. The other values force one layout."""
+    caption_language: str = CAPTIONS_ENGLISH
+    """Captions translated into English (speech that is already English is left as it is), or
+    ``"spoken"`` for the words as said."""
 
     def validate(self) -> ProductionOptions:
         """Raise ``ValueError`` for settings that cannot work."""
@@ -70,6 +92,10 @@ class ProductionOptions:
             raise ValueError("The gap between Shorts cannot be negative")
         if self.caption_preset not in CAPTION_PRESETS:
             raise ValueError(f"Unknown caption preset {self.caption_preset!r}")
+        if self.layout not in LAYOUT_CHOICES:
+            raise ValueError(f"Unknown layout {self.layout!r}")
+        if self.caption_language not in CAPTION_LANGUAGES:
+            raise ValueError(f"Unknown caption language {self.caption_language!r}")
         return self
 
     def as_payload(self) -> dict[str, Any]:
@@ -85,6 +111,8 @@ class ProductionOptions:
             "max_duration_s": self.max_duration_s,
             "min_gap_s": self.min_gap_s,
             "review_only": self.review_only,
+            "layout": self.layout,
+            "caption_language": self.caption_language,
         }
 
     @classmethod
@@ -199,7 +227,9 @@ class ProductionReport:
 
 
 def select_candidates(
-    candidates: list[ClipCandidate], options: ProductionOptions
+    candidates: list[ClipCandidate],
+    options: ProductionOptions,
+    ai_scores: Mapping[str, int] | None = None,
 ) -> list[ClipCandidate]:
     """The suggestions to render: best first, never rejected ones, favourites before the rest.
 
@@ -207,17 +237,28 @@ def select_candidates(
     duration limits; take favourites first, then by rank; skip a suggestion that overlaps an
     already chosen one or starts within ``min_gap_s`` of it, so two Shorts never show the same
     moment. Fewer than ``max_clips`` is normal: weak clips are never added to fill the count.
+
+    With ``ai_scores`` (candidate key to 0-100) the model's score replaces the studio's score
+    for the clips it judged, and those come before unjudged ones.
     """
+    scores = ai_scores or {}
     usable = [
         c
         for c in candidates
         if c.decision is not ClipDecision.REJECTED
-        and c.score >= options.min_score
+        and scores.get(c.key, c.score) >= options.min_score
         and options.min_duration_s
         <= c.effective_end_s - c.effective_start_s
         <= options.max_duration_s
     ]
-    usable.sort(key=lambda c: (c.decision is not ClipDecision.FAVORITE, c.rank))
+    usable.sort(
+        key=lambda c: (
+            c.decision is not ClipDecision.FAVORITE,
+            c.key not in scores,
+            -scores.get(c.key, 0),
+            c.rank,
+        )
+    )
     chosen: list[ClipCandidate] = []
     for candidate in usable:
         if len(chosen) >= options.max_clips:
@@ -233,13 +274,78 @@ def select_candidates(
     return chosen
 
 
+def _untouched_range(project: ShortProject, candidate: ClipCandidate) -> bool:
+    """True when nobody has moved this Short's start or end."""
+    if candidate.adjusted_start_s is not None or candidate.adjusted_end_s is not None:
+        return False
+    return (
+        abs(project.config.start_s - project.original_start_s) < 0.01
+        and abs(project.config.end_s - project.original_end_s) < 0.01
+    )
+
+
+def scene_ranges(
+    chosen: Sequence[ClipCandidate],
+    segments: Sequence[StoredSegment],
+    limits: Limits,
+    chooser: SceneChooser | None,
+    source_title: str,
+) -> dict[str, tuple[float, float]]:
+    """Where each chosen Short starts and ends.
+
+    The model, when there is one, picks the lines that hold the build-up and the payoff. Every
+    range then gets a little time before and after it, or more when the model gave none, and two
+    Shorts never run into each other's moment.
+    """
+    cores = {c.key: (c.effective_start_s, c.effective_end_s) for c in chosen}
+    picked: Mapping[str, tuple[float, float]] = {}
+    if chooser is not None:
+        moments = [
+            (key, start, end, *part_around(start, end, limits))
+            for key, (start, end) in cores.items()
+        ]
+        picked = chooser.choose(source_title, moments, segments)
+    ranges = []
+    for key, (start, end) in cores.items():
+        answer = picked.get(key)
+        if answer is not None and 8.0 <= answer[1] - answer[0] <= limits.max_length_s:
+            ranges.append((key, *widen(*answer, segments, limits, lead_s=1.5, tail_s=2.0)))
+        else:
+            ranges.append((key, *widen(start, end, segments, limits)))
+    # a model answer may drop part of the chosen moment, so neighbours meet on what was kept
+    kept = {key: (max(cores[key][0], start), min(cores[key][1], end)) for key, start, end in ranges}
+    return separate(ranges, kept)
+
+
 class ProductionService:
     """Runs the whole pipeline for a link or an already stored video."""
 
-    def __init__(self, stages: Stages, shorts: ShortService, clips: ClipRepository) -> None:
+    def __init__(
+        self,
+        stages: Stages,
+        shorts: ShortService,
+        clips: ClipRepository,
+        *,
+        rank: Callable[[int, list[ClipCandidate]], Mapping[str, int]] | None = None,
+        joins: Callable[[int], Sequence[float]] | None = None,
+        describe: Callable[[int], None] | None = None,
+        bounds: Callable[[int, list[ClipCandidate], float], Mapping[str, tuple[float, float]]]
+        | None = None,
+        titles: Callable[[int], Mapping[str, str]] | None = None,
+    ) -> None:
         self.stages = stages
         self.shorts = shorts
         self.clips = clips
+        self.rank = rank
+        """The AI model's score per candidate key, when a model is configured."""
+        self.joins = joins
+        """Where separate parts of a long video were joined; no Short may run across one."""
+        self.describe = describe
+        """Writes the upload text of a finished Short, when a model is configured."""
+        self.bounds = bounds
+        """``(start, end)`` per candidate key: the moment with build-up and payoff."""
+        self.titles = titles
+        """A better title per candidate key, from the AI model's ranking."""
 
     def run(
         self,
@@ -294,7 +400,20 @@ class ProductionService:
         if analysis is None:
             raise ClipAnalysisError("Analysis finished without stored suggestions")
         found = self.clips.candidates(analysis.id)
-        chosen = select_candidates(found, options)
+        edges = self.joins(video_id) if self.joins else ()
+        whole = [
+            c for c in found if not crosses_join(edges, c.effective_start_s, c.effective_end_s)
+        ]
+        scores: Mapping[str, int] = {}
+        if self.rank and whole:
+            progress(min(0.999, offset), "Choosing the best moments")
+            scores = self.rank(video_id, whole)
+        chosen = select_candidates(whole, options, scores)
+        ranges: Mapping[str, tuple[float, float]] = {}
+        names = self.titles(video_id) if self.titles else {}
+        if chosen and self.bounds and not options.review_only:
+            progress(min(0.999, offset), "Finding where each Short should start and end")
+            ranges = self.bounds(video_id, chosen, options.max_duration_s)
         if not chosen:
             note = (
                 "The analysis found no suggestions" if not found
@@ -319,25 +438,67 @@ class ProductionService:
         outcomes: list[ClipOutcome] = []
         for index, candidate in enumerate(chosen):
             check()
-            label = f"Clip {index + 1} of {len(chosen)}: {candidate.title}"
+            title = names.get(candidate.key) or candidate.title
+            label = f"Clip {index + 1} of {len(chosen)}: {title}"
 
             def clip_progress(
                 fraction: float, message: str, i: int = index, text: str = label
             ) -> None:
                 render((i + fraction) / len(chosen), f"{text} ({message})" if message else text)
 
-            outcomes.append(self._render_one(candidate, options, clip_progress, cancel))
+            outcomes.append(
+                self._render_one(
+                    candidate,
+                    options,
+                    clip_progress,
+                    cancel,
+                    ranges.get(candidate.key),
+                    names.get(candidate.key, ""),
+                )
+            )
             render((index + 1) / len(chosen), label)
         return ProductionReport(video_id, tuple(outcomes), len(found))
 
-    def _frame(self, project_id: int, config: ShortConfig) -> None:
-        """Choose automatic framing for a Short whose framing was never touched.
+    def _frame(self, project_id: int, config: ShortConfig, layout: str) -> None:
+        """Choose the layout, and automatic framing for a Short that was never framed.
 
-        A crop the user set (a position other than the default centre, or a stored moving
-        path) is left alone. Order: a smooth moving window, then one steady window from the
-        detail heuristic, then the centre. A failure never stops the export.
+        With ``"auto"`` a Short whose framing the user (or an earlier run) already set is left
+        alone: a crop other than the default centre, a stored moving path or another layout.
+        An untouched Short of a video with a face camera is split: the talking person's camera
+        on top, the game below. Without a camera, a clip where a person is the picture is
+        cropped to follow them (a moving window, then a steady one from the detail heuristic,
+        then the centre) and any other clip shows the whole picture. A failure never stops
+        the export.
         """
-        if config.crop_position != 0.5 or config.crop_path:
+        touched = config.crop_position != 0.5 or bool(config.crop_path)
+        if layout == LAYOUT_AUTO and (config.layout != LAYOUT_CROP or touched):
+            return
+        if layout == LAYOUT_SPLIT and config.layout == LAYOUT_SPLIT:
+            return  # keep the box and position the user may have corrected
+        if layout == LAYOUT_FULL:
+            if config.layout != LAYOUT_FULL:
+                self.shorts.save_config(project_id, apply_layout(config, LAYOUT_FULL))
+            return
+        if layout == LAYOUT_CROP and config.layout != LAYOUT_CROP:
+            config = apply_layout(config, LAYOUT_CROP)
+            self.shorts.save_config(project_id, config)
+        if layout != LAYOUT_CROP:
+            camera = None
+            try:
+                camera = self.shorts.find_facecam(project_id)
+            except Exception as exc:
+                logger.info("Face camera search skipped: %s", exc)
+            if camera is not None:
+                split = apply_layout(config, LAYOUT_SPLIT, camera.box, camera.reach, camera.side)
+                self.shorts.save_config(project_id, split)
+                return
+            if config.layout != LAYOUT_CROP:
+                config = apply_layout(config, LAYOUT_CROP)
+                self.shorts.save_config(project_id, config)
+        if touched:
+            return
+        if layout != LAYOUT_CROP and self._is_screen(project_id):
+            self.shorts.save_config(project_id, apply_layout(config, LAYOUT_FULL))
             return
         try:
             path = self.shorts.suggest_path(project_id)
@@ -363,17 +524,27 @@ class ProductionService:
         except Exception as exc:
             logger.info("Auto framing skipped: %s", exc)
 
+    def _is_screen(self, project_id: int) -> bool:
+        """True when it is known that no person fills the picture, so none of it may be cut."""
+        try:
+            return self.shorts.shows_person(project_id) is False
+        except Exception as exc:
+            logger.info("Could not tell what the clip shows: %s", exc)
+            return False
+
     def _render_one(
         self,
         candidate: ClipCandidate,
         options: ProductionOptions,
         progress: Progress,
         cancel: CancelToken | None,
+        timing: tuple[float, float] | None = None,
+        title: str = "",
     ) -> ClipOutcome:
         base = ClipOutcome(
             candidate.rank,
             candidate.key,
-            candidate.title,
+            title or candidate.title,
             candidate.score,
             candidate.effective_start_s,
             candidate.effective_end_s,
@@ -382,12 +553,22 @@ class ProductionService:
         try:
             project = self.shorts.open_project(candidate.video_id, candidate.key)
             config = project.config
+            wanted = replace(config, caption_language=options.caption_language)
             if config.captions.preset != options.caption_preset and (
                 config.captions == CaptionStyle()
             ):
-                config = replace(config, captions=CaptionStyle.from_preset(options.caption_preset))
+                wanted = replace(wanted, captions=CaptionStyle.from_preset(options.caption_preset))
+            if timing is not None and _untouched_range(project, candidate):
+                wanted = replace(wanted, start_s=timing[0], end_s=timing[1])
+            if wanted != config:
+                config = wanted
                 self.shorts.save_config(project.id, config)
-            self._frame(project.id, config)  # saving the crop must keep the chosen captions
+            if title and project.title == candidate.title:
+                self.shorts.rename(project.id, title)
+            if timing is not None:
+                base = replace(base, start_s=config.start_s, end_s=config.end_s)
+            # saving the framing must keep the chosen captions
+            self._frame(project.id, config, options.layout)
             request = self.shorts.request_render(project.id, KIND_EXPORT, queue_job=False)
             render = request.render
             if not request.created and render.active:
@@ -405,6 +586,11 @@ class ProductionService:
         except Exception as exc:
             logger.exception("Clip %s crashed", candidate.key[:8])
             return replace(base, error=f"Unexpected error: {type(exc).__name__}: {exc}")
+        if self.describe is not None:
+            try:
+                self.describe(project.id)
+            except Exception as exc:  # upload text is optional; the export is finished
+                logger.warning("Upload text not written for %s: %s", candidate.key[:8], exc)
         v = report.verified
         return replace(
             base,

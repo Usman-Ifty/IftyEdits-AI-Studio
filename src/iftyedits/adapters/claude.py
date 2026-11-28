@@ -29,6 +29,9 @@ from iftyedits.core.errors import (
 from iftyedits.core.usage import Usage
 
 ANTHROPIC_VERSION = "2023-06-01"
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+_FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
+"""Models whose declined requests the API can re-run on another model."""
 _RETRY_STATUS = {429, 500, 502, 503, 504, 529}
 _MAX_BACKOFF_S = 20.0
 
@@ -68,6 +71,10 @@ class AnthropicModel:
         if not model.strip():
             raise LlmUnavailableError("No Claude model is configured (IFTYEDITS_CLAUDE_MODEL).")
         self._url = base_url.rstrip("/") + "/v1/messages"
+        # only the first-party API is known to accept the fallback parameter
+        self._fallbacks = (
+            parsed.hostname == "api.anthropic.com" and model.strip() in _FALLBACK_MODELS
+        )
         self._model = model.strip()
         self._api_key = api_key.strip()
         self._timeout = timeout_s
@@ -85,19 +92,22 @@ class AnthropicModel:
         """Send one prompt and return the reply text."""
         self.last_usage = None
         self.last_stop_reason = ""
-        payload = json.dumps(
-            {
-                "model": self._model,
-                "max_tokens": max_tokens,
-                "system": system,
-                "messages": [{"role": "user", "content": user}],
-            }
-        ).encode()
+        request: dict[str, object] = {
+            "model": self._model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }
+        if self._fallbacks:
+            request["fallbacks"] = "default"
+        payload = json.dumps(request).encode()
         headers = {
             "content-type": "application/json",
             "x-api-key": self._api_key,
             "anthropic-version": ANTHROPIC_VERSION,
         }
+        if self._fallbacks:
+            headers["anthropic-beta"] = FALLBACK_BETA
         attempt = 0
         while True:
             try:
@@ -182,6 +192,8 @@ class AnthropicModel:
             self.last_stop_reason = str(data.get("stop_reason") or "")
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise LlmFormatError("The Claude reply was not in the expected format.") from exc
+        if self.last_stop_reason == "refusal":
+            raise LlmError("Claude declined to answer this request.")
         if not text.strip():
             raise LlmFormatError("Claude returned an empty answer.")
         if self.last_stop_reason == "max_tokens":

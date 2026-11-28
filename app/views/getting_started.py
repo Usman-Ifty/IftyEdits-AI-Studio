@@ -32,14 +32,18 @@ st.subheader("The fast way")
 st.markdown(
     theme.steps(
         [
-            "Open Create Shorts. Paste a YouTube link, or choose a video file on this Mac.",
-            "Press Produce Shorts. One job downloads or copies the video, prepares the "
+            "Open Home and paste a YouTube link. For a video file on this Mac, switch on "
+            "Show all tools and open Import.",
+            "Press Get Shorts. One job downloads or copies the video, prepares the "
             "audio, transcribes the speech, finds the best moments and renders each one.",
             "Watch the stages on Processing Queue. You can cancel at any time; "
             "finished Shorts are kept.",
-            "Open Finished Shorts to see every finished MP4 and where it is saved.",
-            "Want to change one? Open it in the Clip Editor (Edit Short) to trim, re-frame, "
-            "change the captions and export again.",
+            "Open My Shorts to see every finished MP4 and where it is saved.",
+            "Gaming or reaction video with a face camera? The camera goes on top and the "
+            "game below, filling the screen. Captions are translated into English. Options "
+            "changes the picture layout and caption language.",
+            "Want to change one? Open it in the Clip Editor (Edit Short) to trim, change the "
+            "layout or captions and export again.",
             "Prefer to choose the moments yourself? Tick Review the picks before rendering; "
             "the studio lists what it would make and renders nothing until you run it again.",
         ]
@@ -95,9 +99,10 @@ with st.expander("5. Export and find your files"):
 
 with st.expander("6. Upload and see how it performs (optional)"):
     st.markdown(
-        "Clip Editor > Upload package walks through title and description, safety review, "
-        "rights and a checklist. With YouTube connected (Settings), it can upload as Private "
-        "or Unlisted after you approve the exact details; you publish in YouTube Studio. "
+        "With YouTube connected (Settings), **Upload** shows one screen per Short: text "
+        "filled in for you, source rights, made for kids, and the exact details. Press "
+        "**Approve and upload** to send it as Private or Unlisted; you publish in YouTube "
+        "Studio. Clip Editor > Upload package has the longer checklist and safety review. "
         "**Analytics** then shows views and likes when you press Refresh numbers, and watch "
         "time if you allow detailed analytics. It only reads from YouTube."
     )

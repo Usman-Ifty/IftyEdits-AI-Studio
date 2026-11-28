@@ -22,6 +22,7 @@ REVIEW_SECTION = "Review candidates"
 EDITOR_SECTION = "Edit Short"
 UPLOAD_SECTION = "Upload package"
 PUBLISH_PROJECT_KEY = "publish-project"
+UPLOAD_PROJECT_KEY = "upload-project"
 
 
 def embedded() -> bool:

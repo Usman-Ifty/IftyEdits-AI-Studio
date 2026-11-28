@@ -172,3 +172,7 @@ class UploadNotApprovedError(YouTubeError):
 
 class AnalyticsError(IftyEditsError):
     """Performance numbers could not be added or fetched. The message says why."""
+
+
+class DeletionError(IftyEditsError):
+    """A chosen video or Short could not be deleted; nothing was changed."""

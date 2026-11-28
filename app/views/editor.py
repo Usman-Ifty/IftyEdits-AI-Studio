@@ -1,4 +1,4 @@
-"""Short editor: trim a suggested clip, frame it 9:16, caption it, preview and export."""
+"""Short editor: set the time, the view and the captions of one Short, then export it."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import streamlit as st
 from PIL import Image
 
 from iftyedits.adapters.faces import load_face_detector
-from iftyedits.adapters.short_render import crop_guide, framed_still
+from iftyedits.adapters.short_render import framed_still
 from iftyedits.config import Settings
 from iftyedits.core.captions import CaptionCue, clean_text
 from iftyedits.core.errors import IftyEditsError, ShortConfigError
@@ -18,16 +18,22 @@ from iftyedits.core.framing import position_at
 from iftyedits.core.models import JobStatus
 from iftyedits.core.shorts import (
     CAPTION_PRESETS,
+    CAPTIONS_SPOKEN,
+    LAYOUT_CROP,
+    LAYOUT_SPLIT,
     MAX_CLIP_S,
     MIN_CLIP_S,
     SAFE_BOTTOM,
     SAFE_TOP,
+    SPLIT_CAPTION_POSITION,
     AudioSettings,
     CaptionStyle,
     OutputSettings,
     PolishSettings,
     ShortConfig,
+    apply_layout,
     compute_crop,
+    layout_captions,
 )
 from iftyedits.pipeline.jobs import JobQueue
 from iftyedits.services.shorts import ShortService, SourceInfo, build_short_service
@@ -35,14 +41,14 @@ from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.db import open_database
 from iftyedits.storage.shorts import KIND_EXPORT, KIND_PREVIEW, ShortProject, ShortRepository
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import chrome
-from iftyedits.ui.clips import category_label, span_label
+from iftyedits.ui import chrome, notify
 from iftyedits.ui.formatting import human_size
 from iftyedits.ui.shorts import (
+    CAPTION_LANGUAGE_LABELS,
     CAPTION_PRESET_LABELS,
+    LAYOUT_LABELS,
     QUALITY_LABELS,
     SIZE_LABELS,
-    TIMING_NOTES,
     clock,
     render_row,
 )
@@ -50,24 +56,19 @@ from iftyedits.ui.shorts import (
 settings = Settings.from_env()
 
 chrome.heading("Edit Short")
-st.caption(
-    "Trim a suggested moment, frame it for 9:16, check the captions, then preview and export an "
-    "MP4. Everything runs on this computer. Your original video and the transcript are never "
-    "changed; edits are saved as settings for this Short only. Nothing is uploaded."
-)
 
 
 def _service(conn: object) -> ShortService:
     return build_short_service(settings, conn)  # type: ignore[arg-type]
 
 
-def _flash(kind: str, text: str) -> None:
+def _flash(kind: notify.Kind, text: str) -> None:
     st.session_state.setdefault("flash-editor", []).append((kind, text))
 
 
 def _show_flash() -> None:
     for kind, text in st.session_state.pop("flash-editor", []):
-        {"success": st.success, "error": st.error}.get(kind, st.info)(text)
+        notify.show(kind, text)
 
 
 # ----------------------------------------------------------------------------- selection
@@ -82,10 +83,7 @@ with closing(open_database(settings.db_path)) as conn:
     candidates_by_video = {v.id: ClipRepository(conn).candidates(analyses[v.id].id) for v in videos}
 
 if not videos:
-    st.info(
-        "No clip suggestions yet. Import a video, transcribe it, then press Find clips on the "
-        "Clip Editor > Review candidates."
-    )
+    st.info("No clips yet. Make Shorts on the Home page first.")
     chrome.halt()
 
 video_labels = {f"#{v.id}  {v.original_filename}": v for v in videos}
@@ -98,13 +96,14 @@ if target is not None:
     for c in candidates_by_video.get(wanted_video, []):
         if c.key == wanted_key:
             st.session_state[f"editor-clip-{wanted_video}"] = f"#{c.rank}  {c.title}"
-video = video_labels[st.selectbox("Video", list(video_labels), key="editor-video")]
+pick_video, pick_clip = st.columns(2)
+video = video_labels[pick_video.selectbox("Video", list(video_labels), key="editor-video")]
 candidates = candidates_by_video[video.id]
 if not candidates:
-    st.info("This video's analysis found no suggestions to edit.")
+    st.info("No clips in this video.")
     chrome.halt()
 clip_labels = {f"#{c.rank}  {c.title}": c for c in candidates}
-clip = clip_labels[st.selectbox("Suggested clip", list(clip_labels), key=f"editor-clip-{video.id}")]
+clip = clip_labels[pick_clip.selectbox("Clip", list(clip_labels), key=f"editor-clip-{video.id}")]
 
 try:
     with closing(open_database(settings.db_path)) as conn:
@@ -112,7 +111,7 @@ try:
         project = service.open_project(video.id, clip.key)
         info = service.source_info(video.id)
 except IftyEditsError as exc:
-    st.error(str(exc))
+    notify.error(exc)
     chrome.halt()
 
 pid = project.id
@@ -137,13 +136,75 @@ def active_path(ss: Any) -> tuple[tuple[float, float], ...]:
     return tuple((float(t), float(p)) for t, p in path)
 
 
+CAM_KEYS = ("cam-x", "cam-y", "cam-w", "cam-h")
+NO_CAM_BOX = (70.0, 0.0, 30.0, 35.0)
+"""Starting sliders (percent) when the user adds a face camera box by hand: top right."""
+
+
+def facecam_from(ss: Any) -> tuple[float, float, float, float] | None:
+    """The face camera box shown in the widgets, as fractions; only the split layout has one."""
+    if ss.get(k("layout")) != LAYOUT_SPLIT:
+        return None
+    x, y, w, h = (float(ss.get(k(n), d)) for n, d in zip(CAM_KEYS, NO_CAM_BOX, strict=True))
+    w, h = min(w, 100.0 - x), min(h, 100.0 - y)  # a box never runs past the picture
+    return (round(x / 100, 4), round(y / 100, 4), round(w / 100, 4), round(h / 100, 4))
+
+
+def set_facecam(
+    box: tuple[float, float, float, float] | None,
+    reach: tuple[float, float, float, float] | None = None,
+    side: tuple[float, float, float, float] | None = None,
+) -> None:
+    """Show a face camera box in the widgets, with how far it grows and any other camera."""
+    st.session_state[k("reach")] = reach
+    st.session_state[k("side")] = side
+    shown = NO_CAM_BOX if box is None else tuple(round(v * 100, 2) for v in box)
+    for name, value in zip(CAM_KEYS, shown, strict=True):
+        st.session_state[k(name)] = float(value)
+    st.session_state[k("cam-set")] = box is not None
+
+
+def forget_measured() -> None:
+    """A box moved by hand no longer matches what was measured around the found one."""
+    st.session_state[k("reach")] = None
+    st.session_state[k("side")] = None
+
+
+def search_facecam() -> None:
+    """Look for the speaker's camera in the saved clip range and show what was found."""
+    try:
+        with closing(open_database(settings.db_path)) as conn:
+            camera = _service(conn).find_facecam(pid)
+    except IftyEditsError as exc:
+        _flash("error", str(exc))
+        return
+    if camera is None:
+        _flash("info", "No camera found. Use Move camera box.")
+        return
+    set_facecam(camera.box, camera.reach, camera.side)
+    _flash("success", "Camera found.")
+
+
+def on_layout() -> None:
+    """First switch to the split layout looks for the face camera; captions move with it."""
+    ss = st.session_state
+    layout = ss[k("layout")]
+    if layout == LAYOUT_SPLIT and not ss.get(k("cam-set"), False):
+        search_facecam()
+    style = CaptionStyle(preset=ss.get(k("preset"), "classic"), position=ss.get(k("pos"), 0.68))
+    ss[k("pos")] = round(layout_captions(style, layout).position, 2)
+
+
 def load_widgets(config: ShortConfig) -> None:
     """Copy stored settings into this project's widget state."""
     st.session_state[k("start")] = round(config.start_s, 1)
     st.session_state[k("end")] = round(config.end_s, 1)
     st.session_state[k("crop")] = round(config.crop_position * 100)
+    st.session_state[k("lang")] = config.caption_language
     st.session_state[k("path")] = [list(p) for p in config.crop_path]
     st.session_state[k("path-anchor")] = _anchor_of(st.session_state)
+    st.session_state[k("layout")] = config.layout
+    set_facecam(config.facecam, config.facecam_reach, config.side_cam)
     c = config.captions
     st.session_state[k("cap-on")] = c.enabled
     st.session_state[k("preset")] = c.preset if c.preset in CAPTION_PRESETS else "classic"
@@ -180,6 +241,12 @@ def load_widgets(config: ShortConfig) -> None:
     st.session_state[k("overrides")] = dict(config.text_overrides)
 
 
+# Streamlit drops the value of a widget that was not drawn; keep the framing choices of the
+# layout that is currently hidden.
+for _name in ("crop", "cam-set", *CAM_KEYS):
+    if k(_name) in st.session_state:
+        st.session_state[k(_name)] = st.session_state[k(_name)]
+
 if k("ready") not in st.session_state:
     load_widgets(project.config)
     st.session_state[k("ready")] = True
@@ -207,6 +274,8 @@ def on_preset() -> None:
     for field, key in mapping.items():
         if field in values:
             st.session_state[k(key)] = values[field]
+    if st.session_state.get(k("layout")) == LAYOUT_SPLIT:
+        st.session_state[k("pos")] = SPLIT_CAPTION_POSITION
 
 
 def on_reset_range() -> None:
@@ -224,7 +293,7 @@ def on_reset_frame() -> None:
 def on_reset_captions() -> None:
     """Default caption look and no corrected text."""
     defaults = replace(project.config, captions=CaptionStyle(), text_overrides={})
-    load_widgets(defaults)
+    load_widgets(apply_layout(defaults, defaults.layout, defaults.facecam))
 
 
 def on_reset_all() -> None:
@@ -237,70 +306,57 @@ def on_reset_all() -> None:
     )
 
 
-# ----------------------------------------------------------------------------- header
-
-h1, h2, h3, h4 = st.columns(4)
-h1.markdown(f"**AI suggestion**  \n{span_label(clip)}")  # a metric would ellipsize the range
-h2.metric("Score", f"{round(clip.score)}")
-h3.metric("Type", category_label(clip.category))
-h4.metric("Source", f"{info.width}x{info.height}" + ("" if info.has_audio else ", no audio"))
-if not info.has_audio:
-    st.caption("This video has no audio track, so the Short will be silent.")
+# ----------------------------------------------------------------------------- controls
 
 left, right = st.columns([3, 2], gap="large")
 
-# ----------------------------------------------------------------------------- controls
-
 with left:
-    t_trim, t_frame, t_caps, t_look, t_out = st.tabs(
-        ["Trim", "Framing", "Captions", "Look and sound", "Output"],
+    t_time, t_view, t_caps, t_more = st.tabs(
+        ["Time", "View", "Captions", "Sound and quality"],
         key="editor-tab",
         on_change="rerun",
     )
 
-    with t_trim:
+    with t_time:
         c1, c2 = st.columns(2)
         c1.number_input(
-            "Start (seconds)", 0.0, float(info.duration_s), step=0.1, format="%.1f", key=k("start")
+            "Start (seconds)", 0.0, float(info.duration_s), step=0.5, format="%.1f", key=k("start")
         )
         c2.number_input(
-            "End (seconds)", 0.0, float(info.duration_s), step=0.1, format="%.1f", key=k("end")
+            "End (seconds)", 0.0, float(info.duration_s), step=0.5, format="%.1f", key=k("end")
         )
         length = st.session_state.get(k("end"), 0.0) - st.session_state.get(k("start"), 0.0)
-        st.caption(
-            f"Length {length:.1f}s (allowed {MIN_CLIP_S:.0f} to {MAX_CLIP_S:.0f}s). "
-            f"Video is {clock(info.duration_s)} long. AI suggestion: "
-            f"{clock(project.original_start_s)} to {clock(project.original_end_s)}."
-        )
-        st.button("Reset to the AI suggestion", on_click=on_reset_range, key=k("rr"))
+        st.caption(f"Length {length:.0f}s ({MIN_CLIP_S:.0f} to {MAX_CLIP_S:.0f}s)")
+        st.button("Reset time", on_click=on_reset_range, key=k("rr"))
 
-    with t_frame:
+    with t_view:
+        st.radio(
+            "View",
+            list(LAYOUT_LABELS),
+            format_func=LAYOUT_LABELS.__getitem__,
+            key=k("layout"),
+            on_change=on_layout,
+            label_visibility="collapsed",
+        )
         geometry = compute_crop(info.width, info.height, st.session_state.get(k("crop"), 50) / 100)
-        if geometry.is_full_frame:
-            st.info("This video is already 9:16, so nothing is cropped.")
-        else:
-            mode = "Auto-follow (the window moves slowly with the picture)"
-            if not active_path(st.session_state):
-                mode = "Manual or steady (one fixed window)"
-            st.caption(f"Framing mode: {mode}")
+        if st.session_state.get(k("layout")) == LAYOUT_SPLIT:
+            st.button("Find speaker camera", key=k("fc"), on_click=search_facecam)
+            with st.expander("Move camera box"):
+                b1, b2 = st.columns(2)
+                b1.slider("Left", 0.0, 95.0, step=0.1, key=k("cam-x"), on_change=forget_measured)
+                b2.slider("Top", 0.0, 95.0, step=0.1, key=k("cam-y"), on_change=forget_measured)
+                b3, b4 = st.columns(2)
+                b3.slider("Width", 5.0, 100.0, step=0.1, key=k("cam-w"), on_change=forget_measured)
+                b4.slider("Height", 5.0, 100.0, step=0.1, key=k("cam-h"), on_change=forget_measured)
+        elif st.session_state.get(k("layout")) == LAYOUT_CROP and not geometry.is_full_frame:
             if settings.face_framing and load_face_detector(settings) is None:
-                st.caption(
-                    "Face framing is off because its model is not installed. "
-                    "Run `uv run iftyedits models download yunet` (227 KB)."
-                )
-            if st.button(
-                "Auto-frame",
-                key=k("af"),
-                help="Looks at frames across the saved clip range. With the face model "
-                "installed the crop follows faces; otherwise it moves over the busiest part "
-                "of the picture. It never identifies anyone. Moving the slider afterwards "
-                "switches back to manual.",
-            ):
+                st.caption("Face model missing: `uv run iftyedits models download yunet`")
+            if st.button("Follow faces", key=k("af")):
                 with closing(open_database(settings.db_path)) as conn:
                     try:
                         found = _service(conn).suggest_path(pid)
                     except IftyEditsError as exc:
-                        st.error(str(exc))
+                        notify.error(exc)
                     else:
                         if found.method in ("follow", "steady"):
                             st.session_state[k("crop")] = round(found.keyframes[0][1] * 100)
@@ -308,93 +364,64 @@ with left:
                                 [list(p) for p in found.keyframes] if found.moves else []
                             )
                             st.session_state[k("path-anchor")] = _anchor_of(st.session_state)
-                        st.info(found.note)
-            st.slider(
-                "Crop position (0 = far left, 50 = center, 100 = far right)",
-                0,
-                100,
-                key=k("crop"),
-            )
-            st.caption(
-                f"Keeps a {geometry.width}x{geometry.height} part of the picture, "
-                f"scaled to {geometry.out_w}x{geometry.out_h}. Nothing is stretched."
-            )
-        st.button("Center the crop", on_click=on_reset_frame, key=k("rf"))
+                        notify.info(found.note)
+            st.slider("Left to right", 0, 100, key=k("crop"))
+            if active_path(st.session_state):
+                st.caption("Moving with the speaker")
+            st.button("Center", on_click=on_reset_frame, key=k("rf"))
 
     with t_caps:
         st.checkbox("Show captions", key=k("cap-on"))
-        st.selectbox(
-            "Style preset",
+        l1, l2 = st.columns(2)
+        l1.selectbox(
+            "Language",
+            list(CAPTION_LANGUAGE_LABELS),
+            format_func=CAPTION_LANGUAGE_LABELS.__getitem__,
+            key=k("lang"),
+        )
+        l2.selectbox(
+            "Style",
             list(CAPTION_PRESETS),
             format_func=lambda n: CAPTION_PRESET_LABELS.get(n, n),
             key=k("preset"),
             on_change=on_preset,
         )
         s1, s2 = st.columns(2)
-        s1.slider("Text size", 28, 140, key=k("font"))
-        s2.slider("Outline", 0, 20, key=k("outline"))
-        s3, s4, s5 = st.columns(3)
-        s3.color_picker("Text color", key=k("tcolor"))
-        s4.color_picker("Outline color", key=k("ocolor"))
-        s5.color_picker("Active word", key=k("hcolor"))
-        e1, e2, e3 = st.columns([2, 1, 1])
-        e1.checkbox(
-            "Colour the key words",
-            key=k("emph"),
-            help="Colours a few important words in each caption: numbers, SHOUTED words and long "
-            "content words. Common words are never coloured.",
-        )
-        e2.color_picker("Key word color", key=k("ecolor"))
-        e3.checkbox("Bold text", key=k("bold"))
-        s6, s7 = st.columns(2)
-        s6.selectbox(
-            "Background",
-            ["none", "box"],
-            format_func=lambda v: "None" if v == "none" else "Dark box",
-            key=k("bg"),
-        )
-        s7.selectbox("Alignment", ["left", "center", "right"], key=k("align"))
-        st.slider(
-            "Vertical position (keeps clear of the app buttons)",
-            float(SAFE_TOP),
-            float(SAFE_BOTTOM),
-            step=0.01,
-            key=k("pos"),
-        )
-        s8, s9 = st.columns(2)
-        s8.slider("Line width", 0.3, 0.88, step=0.01, key=k("width"))
-        s9.slider("Most lines", 1, 4, key=k("lines"))
-        st.checkbox(
-            "Highlight the word being spoken",
-            key=k("hl"),
-            help="Only works when the transcript has per-word timing.",
-        )
-
-    with t_look:
-        st.markdown("**Picture**")
-        p1, p2 = st.columns(2)
-        p1.slider("Fade in (s)", 0.0, 3.0, step=0.1, key=k("vfi"))
-        p2.slider("Fade out (s)", 0.0, 3.0, step=0.1, key=k("vfo"))
-        p3, p4, p5 = st.columns(3)
-        p3.slider("Brightness", -0.3, 0.3, step=0.01, key=k("bright"))
-        p4.slider("Contrast", 0.7, 1.4, step=0.01, key=k("contrast"))
-        p5.slider("Saturation", 0.0, 2.0, step=0.05, key=k("sat"))
-        st.markdown("**Sound**")
-        if info.has_audio:
-            st.checkbox("Keep the original audio", key=k("keep"))
-            a1, a2, a3 = st.columns(3)
-            a1.slider("Volume (%)", 0, 200, key=k("vol"))
-            a2.slider("Sound fade in (s)", 0.0, 5.0, step=0.1, key=k("afi"))
-            a3.slider("Sound fade out (s)", 0.0, 5.0, step=0.1, key=k("afo"))
-            st.checkbox(
-                "Even out loudness (about -16 LUFS)",
-                key=k("norm"),
-                help="Single-pass loudness normalisation. Leave off to keep the original level.",
+        s1.slider("Size", 28, 140, key=k("font"))
+        s2.slider("Height on screen", float(SAFE_TOP), float(SAFE_BOTTOM), step=0.01, key=k("pos"))
+        with st.expander("More style options"):
+            s3, s4, s5 = st.columns(3)
+            s3.color_picker("Text", key=k("tcolor"))
+            s4.color_picker("Outline", key=k("ocolor"))
+            s5.color_picker("Spoken word", key=k("hcolor"))
+            st.checkbox("Highlight spoken word", key=k("hl"))
+            e1, e2 = st.columns(2)
+            e1.checkbox("Colour key words", key=k("emph"))
+            e2.color_picker("Key words", key=k("ecolor"))
+            st.checkbox("Bold", key=k("bold"))
+            s6, s7 = st.columns(2)
+            s6.selectbox(
+                "Background",
+                ["none", "box"],
+                format_func=lambda v: "None" if v == "none" else "Dark box",
+                key=k("bg"),
             )
-        else:
-            st.caption("No audio track in this video.")
+            s7.selectbox(
+                "Align", ["left", "center", "right"], format_func=str.capitalize, key=k("align")
+            )
+            w1, w2, w3 = st.columns(3)
+            w1.slider("Outline width", 0, 20, key=k("outline"))
+            w2.slider("Line width", 0.3, 0.88, step=0.01, key=k("width"))
+            w3.slider("Lines", 1, 4, key=k("lines"))
 
-    with t_out:
+    with t_more:
+        if info.has_audio:
+            st.checkbox("Sound on", key=k("keep"))
+            a1, a2 = st.columns(2)
+            a1.slider("Volume (%)", 0, 200, key=k("vol"))
+            a2.checkbox("Even out loudness", key=k("norm"))
+        else:
+            st.caption("This video has no sound.")
         o1, o2 = st.columns(2)
         o1.selectbox("Size", list(SIZE_LABELS), format_func=SIZE_LABELS.__getitem__, key=k("size"))
         o2.selectbox(
@@ -403,10 +430,19 @@ with left:
             format_func=QUALITY_LABELS.__getitem__,
             key=k("quality"),
         )
-        st.caption(
-            "H.264 video and AAC audio in an MP4, 30 fps (60 for 60 fps sources). Sources "
-            "smaller than the chosen size are scaled up; no new detail is created."
-        )
+        with st.expander("Fades and colour"):
+            p1, p2 = st.columns(2)
+            p1.slider("Picture fade in (s)", 0.0, 3.0, step=0.1, key=k("vfi"))
+            p2.slider("Picture fade out (s)", 0.0, 3.0, step=0.1, key=k("vfo"))
+            if info.has_audio:
+                f1, f2 = st.columns(2)
+                f1.slider("Sound fade in (s)", 0.0, 5.0, step=0.1, key=k("afi"))
+                f2.slider("Sound fade out (s)", 0.0, 5.0, step=0.1, key=k("afo"))
+            p3, p4, p5 = st.columns(3)
+            p3.slider("Brightness", -0.3, 0.3, step=0.01, key=k("bright"))
+            p4.slider("Contrast", 0.7, 1.4, step=0.01, key=k("contrast"))
+            p5.slider("Saturation", 0.0, 2.0, step=0.05, key=k("sat"))
+        st.button("Reset everything", on_click=on_reset_all, key=k("ra"))
 
 
 def collect() -> ShortConfig:
@@ -431,11 +467,12 @@ def collect() -> ShortConfig:
         else:
             overrides.pop(position, None)
     ss[k("overrides")] = overrides
+    split = g("layout", LAYOUT_CROP) == LAYOUT_SPLIT
     return ShortConfig(
         start_s=float(g("start", project.config.start_s)),
         end_s=float(g("end", project.config.end_s)),
         crop_position=g("crop", 50) / 100,
-        crop_path=active_path(ss),
+        crop_path=() if split else active_path(ss),
         captions=CaptionStyle(
             enabled=bool(g("cap-on", True)),
             preset=g("preset", "classic"),
@@ -471,6 +508,11 @@ def collect() -> ShortConfig:
             saturation=float(g("sat", 1.0)),
         ),
         output=OutputSettings(size=g("size", "1080p"), quality=g("quality", "high")),
+        layout=g("layout", LAYOUT_CROP),
+        facecam=facecam_from(ss),
+        facecam_reach=g("reach", None) if split else None,
+        side_cam=g("side", None) if split else None,
+        caption_language=g("lang", CAPTIONS_SPOKEN),
     )
 
 
@@ -485,18 +527,26 @@ except ShortConfigError as exc:
 
 cues: list[CaptionCue] = []
 segments = []
+waiting = False
 if not problem:
     try:
         with closing(open_database(settings.db_path)) as conn:
             service = _service(conn)
-            segments = service.segments(video.id, config.start_s, config.end_s)
+            segments = service.caption_segments(video.id, config)
             cues = service.cues(video.id, config)
+            waiting = (
+                config.captions.enabled
+                and service.translates(video.id, config)
+                and not service.translation_path(video.id, config).is_file()
+            )
     except IftyEditsError as exc:
         problem = str(exc)
 
-with left, st.expander(f"Caption text ({len(segments)} lines from the transcript)"):
-    if not segments:
-        st.caption("The transcript has no speech inside this range.")
+with t_caps, st.expander(f"Fix caption words ({len(segments)} lines)"):
+    if waiting:
+        st.caption("English text appears after the first export.")
+    elif not segments:
+        st.caption("No speech in this clip.")
     originals = st.session_state.setdefault(k("orig"), {})
     for segment in segments:
         original = clean_text(segment.text)
@@ -505,25 +555,23 @@ with left, st.expander(f"Caption text ({len(segments)} lines from the transcript
         if key not in st.session_state:
             st.session_state[key] = st.session_state[k("overrides")].get(segment.position, original)
         st.text_input(clock(segment.start_s), key=key)
-    st.caption("Corrections are saved with this Short only. The transcript itself is not changed.")
-    st.button("Reset captions to defaults", on_click=on_reset_captions, key=k("rc"))
+    st.button("Reset captions", on_click=on_reset_captions, key=k("rc"))
 
 # ----------------------------------------------------------------------------- preview
 
 with right:
-    st.markdown("**Preview frame**")
     if problem:
-        st.error(problem)
+        notify.error_once(problem)
     else:
-        at = st.slider(
-            "Moment in the clip (s)",
-            0.0,
-            float(round(config.duration_s, 1)),
-            min(1.5, config.duration_s / 2),
-            step=0.5,
-            key=k("at"),
-        )
         try:
+            at = st.slider(
+                "Preview at (s)",
+                0.0,
+                float(round(config.duration_s, 1)),
+                min(1.5, config.duration_s / 2),
+                step=0.5,
+                key=k("at"),
+            )
             with closing(open_database(settings.db_path)) as conn:
                 still_path = _service(conn).still(video.id, config.start_s + at)
             frame = Image.open(still_path)
@@ -540,29 +588,30 @@ with right:
                 word = next(
                     (i for i, w in enumerate(active.words) if w.start_s <= at < w.end_s), None
                 )
-            shot = framed_still(frame, geometry, active, config.captions, active_word=word)
-            p_a, p_b = st.columns(2)
-            p_a.image(crop_guide(frame, geometry), caption="Source with crop window")
-            p_b.image(shot, caption="Short at this moment")
-            if cues:
-                st.caption(
-                    f"{len(cues)} caption cues. "
-                    + TIMING_NOTES.get(cues[0].timing, "")
-                    + (
-                        " Highlight needs word timing."
-                        if config.captions.highlight and not any(c.can_highlight for c in cues)
-                        else ""
-                    )
-                )
-            elif config.captions.enabled:
-                st.caption("No speech in this range, so there are no captions.")
+            shot = framed_still(
+                frame,
+                geometry,
+                active,
+                config.captions,
+                active_word=word,
+                layout=config.layout,
+                facecam=config.facecam,
+                reach=config.facecam_reach,
+                side=config.side_cam,
+            )
+            _, middle, _ = st.columns([1, 5, 1])
+            middle.image(shot, width="stretch")
+            if waiting:
+                st.caption("English captions appear after export.")
+            elif config.captions.enabled and not cues:
+                st.caption("No speech in this clip.")
         except IftyEditsError as exc:
-            st.error(str(exc))
+            notify.error_once(exc)
 
 # ----------------------------------------------------------------------------- actions
 
 st.divider()
-a1, a2, a3, a4 = st.columns(4)
+a1, a2, a3 = st.columns(3)
 
 
 def _persist_and_request(kind: str, force: bool = False) -> None:
@@ -574,32 +623,26 @@ def _persist_and_request(kind: str, force: bool = False) -> None:
     except IftyEditsError as exc:
         _flash("error", str(exc))
         return
-    label = "export" if kind == KIND_EXPORT else "preview"
     if result.created:
-        _flash("success", f"Queued {label} {result.render.id}. A worker must be running.")
+        _flash("success", "Export started." if kind == KIND_EXPORT else "Preview started.")
     else:
         _flash("info", f"{result.reason}.")
 
 
-if a1.button("Save settings", key=k("save"), disabled=bool(problem)):
+if a1.button("Export Short", key=k("exp"), type="primary", disabled=bool(problem), width="stretch"):
+    _persist_and_request(KIND_EXPORT)
+    st.rerun()
+if a2.button("Preview video", key=k("prev"), disabled=bool(problem), width="stretch"):
+    _persist_and_request(KIND_PREVIEW)
+    st.rerun()
+if a3.button("Save", key=k("save"), disabled=bool(problem), width="stretch"):
     try:
         with closing(open_database(settings.db_path)) as conn:
             _service(conn).save_config(pid, config)
-        _flash("success", "Settings saved for this Short.")
+        _flash("success", "Saved.")
     except IftyEditsError as exc:
         _flash("error", str(exc))
     st.rerun()
-if a2.button("Render preview video", key=k("prev"), disabled=bool(problem)):
-    _persist_and_request(KIND_PREVIEW)
-    st.rerun()
-if a3.button("Export Short", key=k("exp"), type="primary", disabled=bool(problem)):
-    _persist_and_request(KIND_EXPORT)
-    st.rerun()
-a4.button("Reset everything", on_click=on_reset_all, key=k("ra"))
-st.caption(
-    "A preview is a small, fast version (540x960) of the same crop, captions and sound. "
-    "Export makes the finished file in the folder shown below and never overwrites an earlier one."
-)
 
 
 @st.fragment(run_every=2)
@@ -613,7 +656,6 @@ def render_status(project_id: int, current: ShortProject, source: SourceInfo) ->
         jobs = {r.id: queue.get(r.job_id) for r in renders if r.job_id is not None}
         workers = queue.live_workers()
     if not renders:
-        st.caption("No previews or exports yet.")
         return
     for render in renders:
         if not render.active:
@@ -622,15 +664,15 @@ def render_status(project_id: int, current: ShortProject, source: SourceInfo) ->
         kind = "Export" if render.kind == KIND_EXPORT else "Preview"
         with st.container(border=True):
             fraction = job.progress if job else 0.0
-            note = job.message if job and job.message else "Waiting for a worker"
-            st.progress(min(1.0, max(0.0, fraction)), text=f"{kind} {render.id}: {note}")
+            note = job.message if job and job.message else "Waiting to start"
+            st.progress(min(1.0, max(0.0, fraction)), text=f"{kind}: {note}")
             if not workers and (job is None or job.status is JobStatus.QUEUED):
-                st.warning("No worker is running. Start `uv run iftyedits worker`.")
+                st.warning("Nothing is processing. Start the app with `uv run iftyedits ui`.")
             if st.button("Cancel", key=f"cancel-render-{render.id}"):
                 with closing(open_database(settings.db_path)) as conn:
                     stopped = _service(conn).cancel_render(render.id)
-                st.info("Cancel requested." if stopped else "That render already finished.")
-    for kind_name, heading in ((KIND_EXPORT, "Latest export"), (KIND_PREVIEW, "Latest preview")):
+                notify.info("Cancelling." if stopped else "Already finished.")
+    for kind_name, heading in ((KIND_EXPORT, "Your Short"), (KIND_PREVIEW, "Preview video")):
         done = next(
             (
                 r
@@ -644,18 +686,16 @@ def render_status(project_id: int, current: ShortProject, source: SourceInfo) ->
         )
         failed = next((r for r in renders if r.kind == kind_name and r.status == "failed"), None)
         if failed is not None and (done is None or failed.id > done.id):
-            st.error(f"{heading} {failed.id} failed: {failed.error}")
+            notify.error_once(f"{heading} failed: {failed.error}")
         if done is not None and done.output_path is not None:
-            st.markdown(f"**{heading}** (render {done.id})")
-            width = done.width or 0
-            st.caption(
-                f"`{done.output_path}`  \n{width}x{done.height}, {done.duration_s or 0:.1f}s, "
-                f"{human_size(done.size_bytes or 0)}, "
-                f"{'with audio' if done.has_audio else 'no audio'}, encoder {done.encoder}"
-            )
             _, middle, _ = st.columns([1, 1, 1])  # a 9:16 video at full width is too tall
+            middle.markdown(f"**{heading}**")
             middle.video(str(done.output_path))
-    with st.expander("All renders of this Short"):
+            middle.caption(
+                f"{done.duration_s or 0:.0f}s, {human_size(done.size_bytes or 0)}  \n"
+                f"`{done.output_path.name}`"
+            )
+    with st.expander("History"):
         st.dataframe([render_row(r) for r in renders], hide_index=True, width="stretch")
     del current, source
 

@@ -18,7 +18,7 @@ from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.youtube_upload import YouTubeUploadService, build_youtube_service
 from iftyedits.storage.db import open_database
 from iftyedits.storage.youtube import UploadRecord
-from iftyedits.ui import theme
+from iftyedits.ui import notify, theme
 from iftyedits.ui.formatting import human_size, utc_short
 
 _TONES = {
@@ -42,7 +42,7 @@ def _flash(key: str) -> None:
         st.success(message)
     error = st.session_state.pop(f"{key}-err", None)
     if error:
-        st.error(error)
+        notify.error(error)
 
 
 def _show_url(slot: DeltaGenerator, url: str) -> None:
@@ -78,7 +78,7 @@ def connection_card(settings: Settings) -> None:
                     finally:
                         conn2.close()
             except IftyEditsError as exc:
-                st.error(str(exc))
+                notify.error(exc)
             else:
                 st.rerun()
         return
@@ -126,6 +126,28 @@ def _act(settings: Settings, action: Callable[[YouTubeUploadService], object], o
         st.session_state["yt-ok"] = ok
     finally:
         conn.close()
+
+
+def latest_upload(settings: Settings, project_id: int) -> None:
+    """Progress or result of the newest approved upload of a Short, refreshed while it runs."""
+
+    @st.fragment(run_every=3)
+    def block() -> None:
+        service, conn = _service(settings)
+        try:
+            records = service.records(project_id)
+            latest = records[0] if records else None
+            if latest is None:
+                return
+            if latest.status in (yt.APPROVED, yt.UPLOADING):
+                _progress(settings, latest)
+            elif latest.status in (yt.UPLOADED, yt.FAILED):
+                _outcome(settings, latest)
+        finally:
+            conn.close()
+
+    _flash("yt")
+    block()
 
 
 def _status_block(settings: Settings, project_id: int) -> None:
@@ -311,7 +333,7 @@ def _outcome(settings: Settings, record: UploadRecord) -> None:
     if cancelled:
         st.info(record.error or "You cancelled this upload. Nothing was published.")
     elif record.status == yt.FAILED:
-        st.error(record.error or "The upload failed.")
+        notify.error_once(record.error or "The upload failed.", key=f"upload-{record.id}")
         if record.error_kind == yt.KIND_QUOTA:
             st.caption(
                 "Quota errors clear on their own; try again later. Manual export still works."

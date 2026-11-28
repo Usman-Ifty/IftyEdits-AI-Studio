@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     """Follow faces with the vertical crop when the face model is installed."""
     min_free_bytes: int = 2 * 1024**3
     transcription_model: str = "small"
+    translation_model: str = "small"
+    """Model for English captions. It must be able to translate: the turbo models cannot."""
     transcription_language: str = "auto"
     transcription_compute_type: ComputeType = "int8"
     transcription_cpu_threads: int = Field(default=0, ge=0, le=64)
@@ -71,10 +73,16 @@ class Settings(BaseSettings):
     clip_min_s: float = Field(default=15.0, gt=0, le=600)
     clip_target_s: float = Field(default=40.0, gt=0, le=600)
     clip_max_s: float = Field(default=60.0, gt=0, le=600)
-    clip_max_candidates: int = Field(default=20, ge=1, le=200)
+    clip_max_candidates: int = Field(default=40, ge=1, le=200)
     url_max_duration_s: float = Field(default=4 * 3600.0, gt=0)
     url_download_timeout_s: float = Field(default=3600.0, gt=0)
     url_max_filesize_mb: int = Field(default=4096, ge=50)
+    highlights_above_s: float = Field(default=3600.0, ge=600)
+    """A linked video longer than this is not downloaded whole: only its best parts are."""
+    highlight_parts: int = Field(default=16, ge=2, le=60)
+    highlight_part_s: float = Field(default=150.0, ge=60, le=600)
+    url_max_stream_s: float = Field(default=24 * 3600.0, gt=0)
+    """Longest linked video accepted when only its best parts are downloaded."""
     clip_max_overlap: float = Field(default=0.5, ge=0, le=1)
     clip_scene_threshold: float = Field(default=0.3, ge=0.05, le=0.95)
     clip_use_audio: bool = True
@@ -86,11 +94,20 @@ class Settings(BaseSettings):
     llm_max_transcript_chars: int = Field(default=12000, ge=500, le=200000)
     # Phase 6.10: Claude (Anthropic Messages API) and provider choice. The key is read from the
     # environment only (ANTHROPIC_API_KEY) and is never stored or shown.
+    channel_profile: str = (
+        "IftyEdits: YouTube Shorts of podcast highlights, creator and streamer moments, "
+        "gaming, challenges, entertainment and motivation."
+    )
+    """Told to the AI model so picks and upload text fit the channel."""
+    metadata_language: str = "English"
+    """Language of AI-written titles, descriptions, hashtags and tags."""
     ai_provider: Literal["claude", "ollama", "hybrid"] = "ollama"
     anthropic_api_key: SecretStr = Field(
         default=SecretStr(""),
         validation_alias=AliasChoices("ANTHROPIC_API_KEY", "IFTYEDITS_ANTHROPIC_API_KEY"),
     )
+    trash_dir: Path | None = None
+    """Folder deleted videos and Shorts are moved to (default: the Trash)."""
     youtube_client_secrets: Path | None = None
     """OAuth client JSON downloaded from Google Cloud (Desktop app type). Optional."""
     youtube_token_path: Path | None = None
@@ -103,10 +120,10 @@ class Settings(BaseSettings):
     youtube_daily_upload_limit: int = Field(default=5, ge=0)
     """Soft limit on uploads started per day in this studio (0 = no limit)."""
     anthropic_base_url: str = "https://api.anthropic.com"
-    claude_model: str = "claude-sonnet-5-5"
-    claude_timeout_s: float = Field(default=120.0, gt=0, le=3600)
+    claude_model: str = "claude-opus-5-5"
+    claude_timeout_s: float = Field(default=300.0, gt=0, le=3600)
     ai_max_retries: int = Field(default=2, ge=0, le=5)
-    ai_max_output_tokens: int = Field(default=2048, ge=256, le=32000)
+    ai_max_output_tokens: int = Field(default=16000, ge=256, le=32000)
     ai_monthly_budget_usd: float = Field(default=0.0, ge=0)
     ai_monthly_token_limit: int = Field(default=0, ge=0)
     ai_budget_hard: bool = False
@@ -147,6 +164,22 @@ class Settings(BaseSettings):
             items = [str(v).strip().lower() for v in value]
             return tuple(v if v.startswith(".") else f".{v}" for v in items)
         return value
+
+    @field_validator("trash_dir", mode="before")
+    @classmethod
+    def _check_trash_dir(cls, value: object) -> object:
+        # an empty value must not become "." and move deleted files into the working folder
+        if value is None or not str(value).strip():
+            return None
+        path = Path(str(value).strip()).expanduser()
+        if not path.is_absolute():
+            raise ValueError("trash_dir must be a full path")
+        return path
+
+    @property
+    def trash_path(self) -> Path:
+        """Where deleted files go: the Mac's Trash unless ``trash_dir`` names another folder."""
+        return self.trash_dir or Path.home() / ".Trash"
 
     @property
     def originals_dir(self) -> Path:

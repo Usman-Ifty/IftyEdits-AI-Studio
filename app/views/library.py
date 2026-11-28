@@ -16,7 +16,7 @@ from iftyedits.storage.originals import is_within
 from iftyedits.storage.processing import ProcessingRepository
 from iftyedits.storage.transcripts import TranscriptRepository
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import chrome
+from iftyedits.ui import chrome, notify
 from iftyedits.ui.formatting import (
     artifact_row,
     clips_cell,
@@ -48,7 +48,8 @@ with closing(open_database(settings.db_path)) as conn:
 
 if not videos:
     st.info(
-        "No videos yet. Open **Create Shorts** to paste a YouTube link or add a local file, "
+        "No videos yet. Open **Import** (Show all tools) to paste a YouTube link or add a "
+        "local file, "
         "or **Guides & Help** for a short walkthrough."
     )
     chrome.halt()
@@ -94,7 +95,7 @@ col2.metric("Size", human_size(video.size_bytes))
 col3.metric("Container", (video.format_name or "-").split(",")[0])
 col4.metric("Status", video.status.value)
 if video.probe_error:
-    st.error(f"Probe failed: {video.probe_error}")
+    notify.error_once(f"Probe failed: {video.probe_error}")
 current_transcript = transcripts.get(video.id)
 if current_transcript is not None:
     st.caption(
@@ -208,7 +209,7 @@ def media_panel(video: Video) -> None:
         )
         for stage in stages:
             if stage.status is StageStatus.FAILED and stage.error:
-                st.error(f"{stage.stage.value}: {stage.error}")
+                notify.error_once(f"{stage.stage.value}: {stage.error}")
     else:
         st.caption("This video has not been prepared yet.")
 

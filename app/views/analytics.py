@@ -12,7 +12,7 @@ from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.analytics import AnalyticsService, build_analytics_service
 from iftyedits.storage.db import open_database
 from iftyedits.storage.shorts import ShortRepository
-from iftyedits.ui import theme
+from iftyedits.ui import notify, theme
 from iftyedits.ui.analytics import comparison_rows, traffic_rows, video_rows
 
 settings = Settings.from_env()
@@ -25,7 +25,10 @@ st.markdown(
 )
 
 for kind, text in st.session_state.pop(FLASH, []):
-    {"success": st.success, "error": st.error, "warning": st.warning}.get(kind, st.info)(text)
+    if kind == "error":
+        notify.error(text)
+    else:
+        {"success": st.success, "warning": st.warning}.get(kind, st.info)(text)
 
 
 def _flash(kind: str, text: str) -> None:

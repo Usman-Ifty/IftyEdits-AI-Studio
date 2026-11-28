@@ -7,17 +7,32 @@ from typing import Any
 from iftyedits.storage.shorts import KIND_EXPORT, ShortRender
 from iftyedits.ui.formatting import human_size, utc_short
 
+LAYOUT_LABELS = {
+    "split": "Speaker on top, game below",
+    "full": "Whole picture",
+    "crop": "Fill screen",
+}
+PRODUCTION_LAYOUT_LABELS = {
+    "auto": "Automatic (best view for each clip)",
+    "split": "Speaker on top, game below",
+    "full": "Whole picture",
+    "crop": "Fill screen",
+}
+CAPTION_LANGUAGE_LABELS = {
+    "english": "English",
+    "spoken": "As spoken (Roman letters)",
+}
 CAPTION_PRESET_LABELS = {
-    "classic": "Classic (white, outlined)",
-    "boxed": "Boxed (white on dark box)",
-    "highlight": "Highlight (active word colored)",
-    "minimal": "Minimal (smaller, thin outline)",
-    "impact": "Impact (large, cyan active word)",
-    "studio": "Studio (soft box, violet active word)",
-    "clean": "Clean creator (white, key words in yellow)",
-    "punchy": "Bold punchy (large, key words in pink)",
-    "cinematic": "Cinematic (small, light, low on screen)",
-    "mobile": "High contrast mobile (large on a solid box)",
+    "classic": "Classic",
+    "boxed": "Boxed",
+    "highlight": "Highlight",
+    "minimal": "Minimal",
+    "impact": "Impact",
+    "studio": "Studio",
+    "clean": "Clean creator",
+    "punchy": "Bold punchy",
+    "cinematic": "Cinematic",
+    "mobile": "High contrast",
 }
 SIZE_LABELS = {
     "1080p": "1080 x 1920 (recommended)",
@@ -31,11 +46,6 @@ STATUS_LABELS = {
     "succeeded": "Finished",
     "failed": "Failed",
     "cancelled": "Cancelled",
-}
-TIMING_NOTES = {
-    "word": "Word timing from the transcript.",
-    "segment": "Segment timing only (no per-word timing in this transcript).",
-    "estimated": "Timing estimated from the corrected text.",
 }
 
 

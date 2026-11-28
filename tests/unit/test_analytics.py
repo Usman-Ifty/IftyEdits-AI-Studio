@@ -444,7 +444,7 @@ def test_page_empty_state_then_add_and_stop(settings: Settings, page_env: None) 
     assert refresh.disabled
     page.text_input[0].input("nonsense")
     next(b for b in page.button if b.label == "Follow this video").click().run()
-    assert any("11-character" in e.value for e in page.error)
+    assert any("11-character" in e.value for e in page.toast)
     page.text_input[0].input(f"https://youtube.com/shorts/{MINE}")
     next(b for b in page.button if b.label == "Follow this video").click().run()
     assert not page.exception and len(page.dataframe) >= 1

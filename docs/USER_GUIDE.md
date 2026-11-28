@@ -37,6 +37,12 @@ A note that the default speech model "is not downloaded" is not an error; see se
 
 ## 2. Launch the app
 
+**Easiest:** double-click `IftyClips.command` in the project folder in Finder. A Terminal window
+starts the app and your browser opens it. Keep that window open; closing it stops the app. Drag
+the file to the right side of the Dock for one-click access. Run section 1 (set up) once first.
+
+Or from a terminal:
+
 ```bash
 uv run iftyedits ui
 ```
@@ -72,11 +78,42 @@ folder (or set `IFTYEDITS_HOME`); from another folder they open a different, emp
 
 ### Navigation
 
-The sidebar lists the everyday sections in workflow order: **Dashboard**, **Create Shorts**,
-**My Videos**, **Clip Editor**, **Finished Shorts** and **Analytics**. Under **More** are
-**Processing Queue**, **Settings** and **Guides & Help**. **My Videos** holds the video list
+The app is called **IftyClips**. The sidebar shows **Home**, **My Shorts**, **Upload** and
+**Settings**. Turn on **Show all tools** for **Dashboard**, **Import**, **My Videos**, **Clip
+Editor**, **Analytics**, **Processing Queue** and **Guides & Help**. **My Videos** holds the video list
 (Videos tab) and Transcripts; **Clip Editor** holds Review candidates, Edit Short and the upload
 package. **Edit** on a candidate opens it in the Edit Short step.
+
+### Home
+
+1. Paste a video or finished live stream link and tick **I have permission to use this video**.
+2. Choose under **Video layout**, **Subtitles** (style and language) and **How many**.
+   **Automatic** (default) picks the best view per clip: speaker on top and game below when there
+   is a face camera, following the person when a face fills the picture, else the whole picture.
+   Each layout
+   and style is shown as a picture, and the large preview shows your current choice. It is drawn
+   by the same code as the real Short, on a frame from an earlier video with a face camera, or on
+   a drawn sample. The new video may look different, and the sample sentence is not from it.
+3. Press **Get Shorts** and follow the progress bar.
+4. Each finished Short is a card with a score and **Watch**, **Upload**, **Edit** and
+   **Delete** buttons.
+
+Messages appear as notifications in the corner: red for errors, green for success, yellow for
+warnings and blue for information. Errors are not shown as boxes on the page. Home reports only
+the run you started in this browser tab; older failures are listed on **Processing Queue**.
+
+**Long videos and streams.** Above one hour, only up to 16 parts of 150 seconds are downloaded:
+the ones YouTube marks as most replayed, or the loudest ones when there is no replay graph (the
+sound of the whole video is then downloaded first). The parts are joined into one imported video,
+so times shown in the studio refer to that file, not to the original stream. Suggestions that run
+over a join are left out. A stream that is still live is refused.
+
+Each Short starts a few seconds before the moment and ends after the reaction. Shorts made
+earlier keep their old times, framing and texts: delete them and produce the link again to
+rebuild them.
+
+With Claude connected ([AI_PROVIDERS.md](AI_PROVIDERS.md)), moments are ranked for your channel,
+subtitles are written by Claude and upload text is prepared for each Short.
 
 ### Dashboard
 
@@ -95,16 +132,22 @@ welcome box on the Dashboard has a **Hide this welcome** button that stays hidde
 
 ### Import: YouTube link (Phase 4)
 
-1. Open **Create Shorts**, tab **YouTube link**. Paste a watch, youtu.be or Shorts link. Playlists,
-   channels and live streams are refused.
+1. Open **Import**, tab **YouTube link**. Paste a watch, youtu.be, Shorts or finished live link.
+   Playlists, channels and streams that are still live are refused.
 2. Tick **I have permission to use this video**. The app cannot know your rights; downloading
    does not make reuse allowed, and it never uses logins, cookies or DRM workarounds. Private,
    age-restricted, members-only or region-locked videos fail with a message; use a local file.
-3. Choose how many Shorts, the minimum score and a caption style.
+3. Choose how many Shorts, the minimum score, a caption style, the **Picture layout** and the
+   **Caption language**. **Automatic** layout puts the talking person's camera on top and the game
+   below when there is a face camera, follows the person when a face fills the picture, and
+   otherwise shows the whole picture. The other layout choices force one style, including on
+   Shorts made earlier from the same video. **English** captions (the default) translate other
+   speech on this Mac with the `small` speech model; English speech is left as it is. **As spoken**
+   keeps the words said.
 4. **Produce Shorts** runs the whole pipeline in one job. **Download only** just fetches and
    imports the video. A link already downloaded is reused, not downloaded again.
 5. Follow it on **Processing Queue**; when finished, the per-clip summary shows status, length, size and
-   output path. **Finished Shorts** shows the newest MP4 of each Short as a card with a picture. **Preview** plays
+   output path. **My Shorts** shows the newest MP4 of each Short as a card with a picture. **Preview** plays
    it over the page, **Review upload package** opens its checklist, and **File location** shows the
    path. Turn on **Show older versions** to see earlier exports.
 
@@ -229,38 +272,31 @@ cannot be queued is listed with the reason; the others still export.
 
 ### Short editor
 
-Turns a suggested clip into a vertical MP4. Open it from **Clips** with **Edit as a Short**, or
-pick a video and clip on the page. Nothing here changes your original, the transcript or the
-suggestion; edits are saved as settings for that one Short.
+Open it with **Edit** on a Short or a suggested clip. Nothing here changes your original video or
+the transcript; changes are saved for that one Short.
 
-- **Trim**: start and end in seconds (3 to 180 s, inside the video). **Reset to the AI
-  suggestion** restores the original range.
-- **Framing**: a 0 to 100 crop position (50 = centre). The crop keeps the full height and is
-  never stretched. The page says which mode is active: *Auto-follow* (a smooth moving crop from
-  **Auto-frame**) or *Manual or steady*. Moving the slider or changing the trim switches to
-  manual.
-- **Face-aware cropping**: install the model once with
-  `uv run iftyedits models download yunet` (227 KB). **Auto-frame** and one-click production then
-  follow faces, jump at scene cuts and pan slowly inside a shot. When two people do not fit, the
-  window stays on one until the other is clearly larger; it does not know who is speaking. Faces
-  shorter than 8% of the picture height are ignored, and clips with faces in fewer than a quarter
-  of the checked pictures are framed by picture detail. No one is identified and nothing about
-  faces is stored. Set `IFTYEDITS_FACE_FRAMING=false` to turn it off. Shorts you already framed
-  keep their crop until you press **Auto-frame** again.
-- **Captions**: on or off, presets (Classic, Boxed, Highlight, Minimal, Impact, Studio, Clean, Punchy, Cinematic, Mobile), key-word colouring, bold, size, colours,
-  outline, background, alignment and position. The text box lists each caption line so you can
-  correct wording; corrections are stored with the Short, not in the transcript. Highlight
-  only works when the transcript has word timing. Hindi and Urdu speech is written in Roman
-  letters (for example `kya baat hai`); it is not translated, so proofread it. Hindi letters you
-  type yourself need FriBiDi (see Set up). Other Indian scripts are not supported yet.
-- **Look and sound**: fade in/out, brightness, contrast, saturation; keep or drop audio,
-  volume, sound fades, and optional loudness evening (about -16 LUFS).
-- **Output**: 1080x1920 (recommended), 720p or 540p, and quality. Smaller sources are scaled
-  up; no detail is added.
-- **Render preview video** makes a small 540x960 clip with the same crop, captions and sound.
-  **Export Short** makes the finished file in `data/exports/shorts/` and never overwrites an
-  earlier one. Both run in the worker; a second click while one runs is refused.
-  **Reset everything** returns every setting to its default.
+- **Time**: start and end in seconds (3 to 180). **Reset time** restores the suggestion.
+- **View**:
+  - *Speaker on top, game below*: the talking person's camera takes the top (40% to 46%), the
+    whole game beside it goes underneath, with a blurred strip below if room is left. The part of
+    the picture the camera covers is not repeated, and a second camera at the edge is left out
+    when most of the width stays. **Find speaker camera** searches again; **Move camera box**
+    corrects it. With two cameras the one whose mouth moves most is chosen, once per clip, so
+    check it. A camera that moves around the screen is not followed.
+  - *Whole picture*: the complete frame on a blurred copy of itself.
+  - *Fill screen*: cuts the sides. **Follow faces** moves the window with the person (needs
+    `uv run iftyedits models download yunet`, 227 KB); **Left to right** places it by hand.
+- **Captions**: on or off, language (*English* is a machine translation made at export, so read it
+  before uploading; *As spoken* writes Hindi and Urdu in Roman letters), style, size and height.
+  Colours, outline, background and word highlight are under **More style options**. Correct text
+  under **Fix caption words**.
+- **Sound and quality**: sound, volume, even loudness, size and quality; fades and colour are
+  folded away. **Reset everything** is here.
+- **Export Short** makes the finished file in `data/exports/shorts/` and never overwrites an
+  earlier one. **Preview video** makes a small test clip. **Save** keeps the settings.
+
+Faces are only located, never identified, and nothing about them is stored.
+`IFTYEDITS_FACE_FRAMING=false` turns face finding off.
 
 ### Jobs
 
@@ -368,7 +404,8 @@ failed run never leaves a partial transcript and never removes an earlier one.
   saved transcript exports to `data/exports/transcripts/`, speech models to `models/`. Every write
   is checked against these folders first.
 - **Transcription only reads** the prepared audio. Transcripts are stored in the database.
-- **Nothing deletes originals automatically.** There is no delete command.
+- **Nothing deletes originals automatically.** Only a delete that you confirm in the app moves
+  the library's copy to the Trash (see below). Your own file is never touched.
 
 To confirm a video's vault copy is unchanged at any time:
 
@@ -388,13 +425,34 @@ Data folders (never committed to Git):
 | `data/db/` | SQLite database, including transcripts |
 | `models/` | Downloaded speech models |
 
+### Deleting videos and Shorts
+
+- **One Short:** press **Delete** on its card on Home.
+- **Some or all:** on **My Shorts**, open **Delete videos or Shorts**. Choose **Videos with all
+  their Shorts** or **Single Shorts**, search by name or link, or tick **Select all**, then press
+  **Delete selected**.
+
+A box lists what will go and how large it is. Tick **Yes, delete these** and press **Move to
+Trash**. The files go into a dated `IftyClips …` folder in the Mac's Trash; disk space is freed
+when you empty the Trash.
+
+- Deleting a video removes the library's copy, its Shorts, working files and exports, and its
+  records (transcript, suggestions, upload text, run history). Pasting the link again downloads it
+  afresh. Deleting one Short keeps the video.
+- Putting files back from the Trash does not restore the records. To use a video again, import it
+  or paste its link again.
+- Items that a queued or running job is using are kept; cancel the job or wait.
+- Videos already uploaded to YouTube stay there. The audit log and your own files are kept.
+- There is no delete command on the command line.
+
 ## 8. Current limitations
 
 - Entertainment quality and real-world multilingual performance are not yet fully validated. All
   speech tests so far used synthetic voices (Spanish and German included) and generated video;
   no real podcast, sports, slides, noisy-recording or multilingual footage has been run. Clip
   suggestions are scored by explainable signals, not by how entertaining a clip is.
-- Uploading is optional, Private or Unlisted only, and has not been verified with a real upload.
+- Uploading is optional, Private or Unlisted only, one approval per Short, and has not been verified
+  with a real upload.
   AI drafting of metadata and reviews needs an optional model; without it you write them. HDR video is not tone-mapped. Automatic
   framing follows faces (with the face model) or image detail; it does not know who is speaking
   and has no split-screen layout for gameplay with a webcam. Adjust the crop in the Short editor.
@@ -453,7 +511,7 @@ The same is available as `iftyedits analytics [list|add|refresh]`.
 
 ## Upload package (Phase 6)
 
-Open **Clip Editor → Upload package**, or **Finished Shorts → Review upload package**. Pick a
+Open **Clip Editor → Upload package**, or **My Shorts → Review upload package**. Pick a
 Short. The page names the next tab to open and lists everything still left. Work through
 the tabs: **Metadata** (generate or write title, description, hashtags,
 search tags; copy boxes), **Thumbnail** (pick a real frame), **Safety review** (run the advisory
@@ -467,8 +525,32 @@ you finished the checklist; it is not legal or policy clearance. Details: [PUBLI
 
 ## Uploading to YouTube (optional, Phase 7)
 
-Settings → YouTube explains the one-time setup (an OAuth client file from Google Cloud). Once connected
-and the checklist is confirmed, **Clip Editor → Upload package → YouTube → Review upload details**
+Settings → YouTube explains the one-time setup (an OAuth client file from Google Cloud).
+
+### One screen: the Upload page
+
+Once connected, open **Upload** (or **Upload** on a Home card, or **Upload to YouTube** in My
+Shorts) and pick a Short. The page is laid out like YouTube's upload screen, with a preview beside
+the form. Title, description and hashtags are filled in from your saved text, from Claude when
+connected, or otherwise from the names of the Short and the video; **Show more** holds the tags and
+the category. Change anything you like. Thumbnails, Public and scheduling are not available. Then:
+
+1. Answer **Source rights** and tick that the details are accurate. This is asked once per source
+   video. Unverified statuses need a second acknowledgement.
+2. Choose whether the video is made for kids. Visibility starts at **Private**.
+3. Watch the video and tick the review statement.
+4. Check **Exactly what will be sent** (channel, file, SHA-256, title, description, tags,
+   visibility, audience) and press **Approve and upload**.
+
+Pressing the button is your approval. Nothing is chosen or ticked for you: only Private and
+answers you saved earlier are filled in, and the review statement always starts unticked. If
+anything differs from what was shown, the upload is refused and you check again. Content review
+flags that are still open must be resolved on the Upload package page first. The checks, channel
+reading and background upload are the same as below. Make the video public in YouTube Studio.
+
+### Full checklist: the Upload package page
+
+When the checklist is confirmed, **Clip Editor → Upload package → YouTube → Review upload details**
 shows the exact channel, file, title, description, tags and visibility. Type `I approve this upload` to
 queue it. It uploads as Private or Unlisted only; open it in YouTube Studio to check and publish it
 yourself. Change anything after reviewing and you must review again. Without setup, use the Package

@@ -1,16 +1,20 @@
 """A language-model client for any OpenAI-compatible chat endpoint (Ollama, LM Studio, ...).
 
 The default endpoint is a local Ollama server, so nothing leaves the machine unless the owner
-points ``IFTYEDITS_LLM_BASE_URL`` somewhere else. Standard library only. The API key is read
-from settings, sent only in the Authorization header, and never logged or put in an error.
+points ``IFTYEDITS_LLM_BASE_URL`` somewhere else, for example at Google's Gemini API. Standard
+library only. The API key is read from settings, sent only in the Authorization header, and never
+logged or put in an error. A busy or rate-limiting service (429, 503) is retried a bounded number
+of times.
 """
 
 from __future__ import annotations
 
 import json
 import socket
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 from iftyedits.config import Settings
@@ -25,6 +29,10 @@ from iftyedits.core.protocols import TextModel
 from iftyedits.core.usage import Usage
 
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_RETRY_STATUS = {429, 503}
+_FIRST_WAIT_S = 20.0
+"""Free online tiers limit requests per minute, so a short wait would be wasted."""
+_MAX_WAIT_S = 60.0
 
 
 def endpoint_host(base_url: str) -> str:
@@ -40,7 +48,16 @@ def is_local(base_url: str) -> bool:
 class OpenAICompatibleModel:
     """Chat completions over HTTP."""
 
-    def __init__(self, base_url: str, model: str, api_key: str, timeout_s: float) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        api_key: str,
+        timeout_s: float,
+        *,
+        max_retries: int = 0,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
         parsed = urlparse(base_url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise LlmUnavailableError("The AI endpoint must be an http:// or https:// address.")
@@ -48,12 +65,26 @@ class OpenAICompatibleModel:
         self._model = model
         self._api_key = api_key
         self._timeout = timeout_s
+        self._retries = max_retries
+        self._sleep = sleep
         self.last_usage: Usage | None = None
 
     @property
     def name(self) -> str:
         """Model identifier."""
         return self._model
+
+    def _send(self, request: urllib.request.Request) -> bytes:
+        attempt = 0
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=self._timeout) as response:  # noqa: S310
+                    return bytes(response.read(8_000_000))
+            except urllib.error.HTTPError as exc:
+                if exc.code not in _RETRY_STATUS or attempt >= self._retries:
+                    raise
+                self._sleep(_wait_s(exc.headers.get("retry-after"), attempt))
+                attempt += 1
 
     def complete(self, system: str, user: str, *, max_tokens: int = 2048) -> str:
         """Send one prompt and return the reply text."""
@@ -75,8 +106,7 @@ class OpenAICompatibleModel:
             headers["Authorization"] = f"Bearer {self._api_key}"
         request = urllib.request.Request(self._url, data=payload, headers=headers, method="POST")  # noqa: S310 - scheme checked in __init__
         try:
-            with urllib.request.urlopen(request, timeout=self._timeout) as response:  # noqa: S310
-                body = response.read(8_000_000)
+            body = self._send(request)
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
                 raise LlmRateLimitError(
@@ -119,6 +149,15 @@ class OpenAICompatibleModel:
         return content
 
 
+def _wait_s(retry_after: str | None, attempt: int) -> float:
+    """Seconds to wait before the next try: what the service asked for, else a doubling wait."""
+    try:
+        asked = float(retry_after) if retry_after else _FIRST_WAIT_S * 2**attempt
+    except ValueError:
+        asked = _FIRST_WAIT_S * 2**attempt
+    return min(max(0.0, asked), _MAX_WAIT_S)
+
+
 def build_model(settings: Settings) -> TextModel | None:
     """The configured model, or None when no model name is set."""
     model = settings.llm_model.strip()
@@ -129,4 +168,5 @@ def build_model(settings: Settings) -> TextModel | None:
         model,
         settings.llm_api_key.get_secret_value(),
         settings.llm_timeout_s,
+        max_retries=settings.ai_max_retries,
     )

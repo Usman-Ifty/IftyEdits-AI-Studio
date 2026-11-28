@@ -17,6 +17,7 @@ from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import KIND_EXPORT, ShortRender, ShortRepository
 from iftyedits.storage.videos import VideoRepository
 from iftyedits.ui import chrome, theme
+from iftyedits.ui.delete_panel import delete_manager
 from iftyedits.ui.exports import export_row, production_rows
 from iftyedits.ui.formatting import (
     escape_markdown,
@@ -30,14 +31,15 @@ settings = Settings.from_env()
 
 st.markdown(
     theme.hero(
-        "Finished Shorts",
+        "My Shorts",
         "Finished Shorts are separate MP4 files, saved per source video. "
-        "Nothing is ever uploaded or published from here.",
+        "Nothing is uploaded until you approve it on the Upload screen.",
     ),
     unsafe_allow_html=True,
 )
 with st.expander("Where are the files?"):
     st.code(f"{settings.exports_dir}/shorts/", language="text", wrap_lines=True)
+delete_manager(settings)
 
 with closing(open_database(settings.db_path)) as conn:
     shorts = ShortRepository(conn)
@@ -71,8 +73,15 @@ def _open_package(project_id: int) -> None:
     st.session_state["fs-goto-editor"] = True
 
 
+def _open_upload(project_id: int) -> None:
+    st.session_state[chrome.UPLOAD_PROJECT_KEY] = project_id
+    st.session_state["fs-goto-upload"] = True
+
+
 if st.session_state.pop("fs-goto-editor", False):
     st.switch_page("views/clip_editor.py")
+if st.session_state.pop("fs-goto-upload", False):
+    st.switch_page("views/upload.py")
 
 with tab_files:
     ready_items: list[tuple[int, str, ShortRender, int]] = []
@@ -106,7 +115,7 @@ with tab_files:
         st.markdown(
             theme.empty_state(
                 "No Shorts yet",
-                "Open Create Shorts to produce some, or finish one in the Clip Editor.",
+                "Open Home to produce some, or finish one in the Clip Editor.",
             ),
             unsafe_allow_html=True,
         )
@@ -151,6 +160,17 @@ with tab_files:
                     width="stretch",
                 ):
                     _preview(title, path)
+                if newest[project_id] == render.id:
+                    st.button(
+                        "Upload to YouTube",
+                        key=f"fs-up-{render.id}",
+                        on_click=_open_upload,
+                        args=(project_id,),
+                        icon=":material/cloud_upload:",
+                        width="stretch",
+                        help="Opens one screen to check everything. Nothing is sent until you "
+                        "approve it there.",
+                    )
                 st.button(
                     "Review upload package",
                     key=f"fs-pkg-{render.id}",
@@ -179,7 +199,7 @@ with tab_runs:
         with st.expander(head):
             st.caption(f"{utc_short(job.created_at)} UTC")
             if job.status is JobStatus.FAILED and job.error:
-                st.error(job.error)
+                st.caption(f"Did not finish: {job.error}")
             elif rows:
                 st.dataframe(rows, hide_index=True, width="stretch")
             elif job.result and job.result.get("note"):

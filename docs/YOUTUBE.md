@@ -4,6 +4,15 @@ Source of scope: `docs/ROADMAP.md`, "Phase 7 — Optional YouTube Integration" a
 criteria. Everything here is optional. Without setup, the **Package** tab (copy/paste or save a
 JSON/TXT package) works exactly as in Phase 6.
 
+## One-screen upload (added 2026-11-28)
+
+The **Upload** page (`services/quick_upload.py`) puts the owner's answers and the exact upload
+details on one screen with one **Approve and upload** button. It records the answers through the
+same services, passes the same readiness gate and creates the same fingerprinted draft; the button
+replaces the typed sentence on that page only. It refuses when anything differs from what was on
+screen, and saves nothing when something is missing. The steps below describe the longer path,
+which still exists.
+
 ## What it does
 
 From **Clip Editor → Upload package → YouTube**, after the Phase 6 checklist is confirmed:

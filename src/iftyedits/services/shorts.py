@@ -30,8 +30,15 @@ from typing import Any
 
 from PIL import Image
 
+from iftyedits.adapters.ai_router import build_text_model
 from iftyedits.adapters.ffmpeg import SOFTWARE_H264, FFmpeg
-from iftyedits.adapters.framing import column_interest, picture_change
+from iftyedits.adapters.framing import (
+    column_interest,
+    inset_box,
+    margin_box,
+    picture_change,
+    union_box,
+)
 from iftyedits.adapters.short_render import (
     CaptionAssets,
     EncodeChoice,
@@ -42,6 +49,7 @@ from iftyedits.adapters.short_render import (
     verify_output,
     write_caption_assets,
 )
+from iftyedits.adapters.speaker import mouth_motion
 from iftyedits.config import Settings
 from iftyedits.core.captions import CaptionCue, build_cues
 from iftyedits.core.clip_models import SignalKind
@@ -53,6 +61,7 @@ from iftyedits.core.errors import (
     InsufficientSpaceError,
     InvalidSourceError,
     JobCancelledError,
+    LlmError,
     ShortConfigError,
     ShortRenderError,
 )
@@ -61,16 +70,41 @@ from iftyedits.core.framing import (
     DEAD_ZONE,
     CropPath,
     CropSuggestion,
+    FaceBox,
+    FaceCamera,
     FramingObservation,
     best_window,
+    camera_window,
+    choose_speaker,
     face_position,
+    facecam_faces,
     follow_subject,
+    grown_faces,
+    shows_person,
     suggest_position,
 )
 from iftyedits.core.models import JobStatus, StoredSegment, Video
-from iftyedits.core.protocols import CancelToken, FaceDetector, MediaProber, MediaTranscoder
-from iftyedits.core.shorts import ShortConfig, compute_crop
+from iftyedits.core.protocols import (
+    CancelToken,
+    FaceDetector,
+    MediaProber,
+    MediaTranscoder,
+    SpeechTranslator,
+)
+from iftyedits.core.shorts import (
+    CAPTIONS_ENGLISH,
+    MIN_FACECAM_SIDE,
+    ShortConfig,
+    compute_crop,
+)
 from iftyedits.pipeline.jobs import JobQueue
+from iftyedits.services.ai_clips import SubtitleWriter
+from iftyedits.services.translation import (
+    LocalTranslator,
+    load_translation,
+    save_translation,
+    translation_name,
+)
 from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.originals import assert_safe_output_path, is_within
 from iftyedits.storage.shorts import (
@@ -96,6 +130,12 @@ MIN_PATH_WEIGHT = 0.05
 FACE_STEP_S = 1.0
 """Seconds between pictures checked for faces inside one shot."""
 FACE_MAX_SAMPLES = 60
+FACECAM_STEP_S = 1.0
+"""Seconds between the pictures checked for a face camera, so short enlargements are seen."""
+FACECAM_MIN_SAMPLES = 12
+FACECAM_MAX_SAMPLES = 60
+MIN_BORDER_PICTURES = 3
+"""Fewer pictures than this cannot tell a fixed border from the picture behind it."""
 THUMB_AT_S = 1.5
 """Where in an export its gallery picture is taken (past any fade-in)."""
 SHOT_MARGIN_S = 0.1
@@ -251,7 +291,19 @@ def build_short_service(settings: Settings, conn: sqlite3.Connection) -> ShortSe
             settings.ffmpeg_path, settings.ffmpeg_timeout_s, encoder=settings.export_encoder
         ),
         load_face_detector(settings),
+        LocalTranslator(settings),
+        subtitle_writer(settings, conn),
     )
+
+
+def subtitle_writer(settings: Settings, conn: sqlite3.Connection) -> SubtitleWriter | None:
+    """AI-written English subtitles when a model is configured, else ``None``."""
+    try:
+        model = build_text_model(settings, conn)
+    except LlmError as exc:
+        logger.warning("AI subtitles are not available: %s", exc)
+        return None
+    return SubtitleWriter(model) if model is not None else None
 
 
 class ShortService:
@@ -268,6 +320,8 @@ class ShortService:
         prober: MediaProber,
         transcoder: TranscoderFactory,
         faces: FaceDetector | None = None,
+        translator: SpeechTranslator | None = None,
+        subtitles: SubtitleWriter | None = None,
     ) -> None:
         self.settings = settings
         self.videos = videos
@@ -278,6 +332,8 @@ class ShortService:
         self.prober = prober
         self.transcoder = transcoder
         self.faces = faces
+        self.translator = translator
+        self.subtitles = subtitles
 
     # ------------------------------------------------------------------ paths
 
@@ -357,6 +413,10 @@ class ShortService:
             raise ShortConfigError("That Short project no longer exists")
         return project
 
+    def rename(self, project_id: int, title: str) -> None:
+        """Give a Short a new title."""
+        self.shorts.rename(project_id, title)
+
     def save_config(self, project_id: int, config: ShortConfig) -> ShortConfig:
         """Validate against the video and store. Returns the validated settings."""
         project = self.project(project_id)
@@ -387,9 +447,85 @@ class ShortService:
             if s.end_s > start_s and s.start_s < end_s
         ]
 
+    def translates(self, video_id: int, config: ShortConfig) -> bool:
+        """True when these captions come from a translation: English was asked for and the
+        speech is not already English (as far as the transcript knows)."""
+        if config.caption_language != CAPTIONS_ENGLISH:
+            return False
+        transcript = self.transcripts.current(video_id)
+        return transcript is not None and transcript.language != "en"
+
+    def translation_path(self, video_id: int, config: ShortConfig) -> Path:
+        """Where the English text of this clip range is kept."""
+        name = translation_name(
+            self._video(video_id).sha256,
+            config.start_s,
+            config.end_s,
+            "ai" if self.subtitles is not None else self.settings.translation_model,
+        )
+        return self._safe(self.settings.derived_dir / SHORTS_DIR / "translations" / name)
+
+    def caption_segments(self, video_id: int, config: ShortConfig) -> list[StoredSegment]:
+        """The text the captions are made from. Empty when a translation is not made yet."""
+        if not self.translates(video_id, config):
+            return self.segments(video_id, config.start_s, config.end_s)
+        return load_translation(self.translation_path(video_id, config)) or []
+
+    def make_translation(
+        self,
+        video_id: int,
+        config: ShortConfig,
+        work: Path,
+        cancel: CancelToken | None = None,
+    ) -> None:
+        """Translate the clip's speech, once. Slow: for the worker, never a page."""
+        if not self.translates(video_id, config):
+            return
+        target = self.translation_path(video_id, config)
+        if load_translation(target) is not None:
+            return
+        if not any(s.codec_type == "audio" for s in self.videos.streams(video_id)):
+            return
+        transcript = self.transcripts.current(video_id)
+        spoken = transcript.language if transcript else None
+        if self.subtitles is not None:
+            lines = self.segments(video_id, config.start_s, config.end_s)
+            try:
+                written = self.subtitles.write(
+                    lines,
+                    spoken or "",
+                    self._video(video_id).original_filename,
+                    config.start_s,
+                )
+            except LlmError as exc:
+                logger.warning("AI subtitles failed, translating on this Mac: %s", exc)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                save_translation(target, written, config.start_s, config.end_s)
+                return
+        if self.translator is None:
+            raise ShortRenderError("English captions are not available here")
+        work.mkdir(parents=True, exist_ok=True)
+        audio = self._safe(work / "speech.wav")
+        self.transcoder().run(
+            [
+                "-y",
+                "-ss", f"{config.start_s:.3f}",
+                "-t", f"{config.duration_s:.3f}",
+                "-i", str(self.original_path(self._video(video_id))),
+                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+                str(audio),
+            ],
+            timeout_s=300,
+            cancel=cancel,
+        )  # fmt: skip
+        found = self.translator.translate(audio, "hi" if spoken == "ur" else spoken, cancel=cancel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        save_translation(target, found, config.start_s, config.end_s)
+
     def cues(self, video_id: int, config: ShortConfig) -> list[CaptionCue]:
         """Caption cues for these settings, in clip time."""
-        segments = self.segments(video_id, config.start_s, config.end_s)
+        segments = self.caption_segments(video_id, config)
         return build_cues(
             segments, config.start_s, config.end_s, config.captions, config.text_overrides
         )
@@ -466,6 +602,107 @@ class ShortService:
             except (IftyEditsError, OSError) as exc:
                 logger.info("Skipped a frame while framing: %s", exc)
         return suggest_position(frames, crop.width / info.width)
+
+    def find_facecam(self, project_id: int) -> FaceCamera | None:
+        """The face camera of whoever is talking, or ``None`` (no face model, or no camera).
+
+        Samples pictures across the clip, looks for small faces that stay in a corner or
+        against a side, and then for the fixed border around the chosen one. With several
+        cameras the one whose mouth moves most is chosen and another is noted as ``side``.
+        Moments where the camera is enlarged give its ``reach``. Nothing is saved here and
+        nobody is identified.
+        """
+        if self.faces is None:
+            return None
+        sampled = self._face_readings(project_id, self.faces)
+        if sampled is None:
+            return None
+        pictures, readings = sampled
+        cameras = facecam_faces(readings)
+        if not cameras:
+            return None
+        chosen = self._speaker(project_id, cameras)
+        face = cameras[chosen]
+        grown = grown_faces(readings, face)
+        larger = {index for index, _ in grown}
+        usual = [p for index, p in enumerate(pictures) if index not in larger] or pictures
+        box = camera_window(inset_box(usual, face), face)
+        if min(box[2], box[3]) < MIN_FACECAM_SIDE:
+            return None
+        others = [c for index, c in enumerate(cameras) if index != chosen]
+        outer = max(others, key=lambda c: abs(c.center_x - 0.5), default=None)
+        side = None if outer is None else inset_box(usual, outer)
+        return FaceCamera(box, self._camera_reach(pictures, grown, face, box), side)
+
+    def shows_person(self, project_id: int) -> bool | None:
+        """Whether a person is the picture in this clip; ``None`` when that cannot be told."""
+        if self.faces is None:
+            return None
+        sampled = self._face_readings(project_id, self.faces)
+        return None if sampled is None else shows_person(sampled[1])
+
+    def _speaker(self, project_id: int, cameras: Sequence[FaceBox]) -> int:
+        """Which of the cameras belongs to the person talking in this clip."""
+        if len(cameras) < 2:
+            return 0
+        project = self.project(project_id)
+        config = project.config
+        source = self.original_path(self._video(project.video_id))
+        workdir = self._safe(self.settings.derived_dir / SHORTS_DIR)
+        workdir.mkdir(parents=True, exist_ok=True)
+        ffmpeg = self.transcoder()
+        return choose_speaker(
+            [
+                mouth_motion(ffmpeg, source, config.start_s, config.duration_s, camera, workdir)
+                for camera in cameras
+            ]
+        )
+
+    def _face_readings(
+        self, project_id: int, detector: FaceDetector
+    ) -> tuple[list[Image.Image], list[list[FaceBox]]] | None:
+        """Grey pictures spread over the clip and the faces in each (``None``: model failed)."""
+        project = self.project(project_id)
+        config = project.config
+        samples = min(
+            FACECAM_MAX_SAMPLES,
+            max(FACECAM_MIN_SAMPLES, round(config.duration_s / FACECAM_STEP_S)),
+        )
+        step = config.duration_s / samples
+        pictures: list[Image.Image] = []
+        readings: list[list[FaceBox]] = []
+        for index in range(samples):
+            at = config.start_s + step * (index + 0.5)
+            try:
+                still = self.still(project.video_id, at)
+                with Image.open(still) as image:
+                    image.load()
+                    readings.append(list(detector.detect(still)))
+                    pictures.append(image.convert("L"))
+            except FaceDetectionError as exc:
+                logger.warning("Face camera search skipped: %s", exc)
+                return None
+            except (IftyEditsError, OSError) as exc:
+                logger.info("Skipped a frame while looking for a face camera: %s", exc)
+        return pictures, readings
+
+    @staticmethod
+    def _camera_reach(
+        pictures: Sequence[Image.Image],
+        grown: Sequence[tuple[int, FaceBox]],
+        usual: FaceBox,
+        box: tuple[float, float, float, float],
+    ) -> tuple[float, float, float, float] | None:
+        """The area the enlarged camera covers: its border where enough pictures show it,
+        otherwise the usual box scaled up with the face."""
+        if not grown:
+            return None
+        widest = max((f for _, f in grown), key=lambda f: f.height)
+        found = margin_box(widest, usual, box)
+        if len(grown) >= MIN_BORDER_PICTURES:
+            typical = sorted((f for _, f in grown), key=lambda f: f.height)[len(grown) // 2]
+            found = inset_box([pictures[i] for i, _ in grown], typical)
+        return union_box(box, found)
 
     def suggest_path(self, project_id: int, *, max_samples: int = 12) -> CropPath:
         """A calm moving window for this clip, smoothed by :func:`follow_subject`.
@@ -727,6 +964,9 @@ class ShortService:
         preview = render.kind == KIND_PREVIEW
         size = PREVIEW_SIZE if preview else config.output.size
         crop = compute_crop(info.width, info.height, config.crop_position, out_size=size)
+        if config.captions.enabled and self.translates(video.id, config):
+            progress(0.01, "Translating the speech into English")
+            self.make_translation(video.id, config, self._safe(work), cancel)
         progress(0.02, "Preparing captions")
         cues = self.cues(video.id, config)
         assets: CaptionAssets | None = write_caption_assets(

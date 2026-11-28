@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
 from iftyedits.core import safety as sf
 from iftyedits.core import usage as us
+from iftyedits.core import youtube as yt
 from iftyedits.core.errors import LlmError, LlmUnavailableError, PublishError
 from iftyedits.core.metadata import Metadata
 from iftyedits.core.protocols import TextModel
@@ -37,7 +38,9 @@ from iftyedits.storage.videos import VideoRepository
 
 log = logging.getLogger(__name__)
 
-SETTING_KEYS = ("audience", "visibility")
+SETTING_KEYS = ("audience", "visibility", "category")
+METADATA_MAX_TOKENS = 8000
+"""Room for the answer and the model's thinking; the owner's output limit still applies."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -201,10 +204,14 @@ class PublishingService:
             source_channel=ctx.source_channel,
             topic_hint=ctx.topic_hint,
             current=dict(keep) if keep else None,
+            channel=self.settings.channel_profile,
+            language=self.settings.metadata_language,
         )
         try:
             with us.feature_scope("metadata:" + "+".join(wanted)):
-                reply = self.model.complete(prompts.METADATA_SYSTEM, prompt, max_tokens=2048)
+                reply = self.model.complete(
+                    prompts.METADATA_SYSTEM, prompt, max_tokens=METADATA_MAX_TOKENS
+                )
             values, notes = md.parse_metadata(
                 reply,
                 wanted,
@@ -243,6 +250,24 @@ class PublishingService:
         """Save the owner's edits. Values are validated and marked as manual."""
         existing = self.repo.get_metadata(project_id)
         current = existing.metadata if existing else Metadata()
+        clean = self.clean_edits(project_id, values)
+        updated = replace(current, **clean)  # type: ignore[arg-type]
+        provenance = dict(existing.provenance) if existing else {}
+        for name in clean:
+            provenance[name] = "manual"
+        ctx = self.context(project_id)
+        self.repo.save_metadata(
+            project_id,
+            updated,
+            provenance,
+            model=existing.model if existing else "",
+            context_hash=existing.context_hash if existing else ctx.context_hash,
+        )
+        self._drop_title_review_if_changed(project_id, clean)
+        return updated
+
+    def clean_edits(self, project_id: int, values: Mapping[str, object]) -> dict[str, object]:
+        """The values exactly as :meth:`edit_metadata` would save them. Saves nothing."""
         clean: dict[str, object] = {}
         for name, raw in values.items():
             if name in ("hashtags", "hooks", "disclosure_notes", "tags", "search_phrases"):
@@ -272,20 +297,7 @@ class PublishingService:
                 clean[name] = md.clean_text(raw, 400)
             else:
                 raise PublishError(f"Unknown metadata field: {name}")
-        updated = replace(current, **clean)  # type: ignore[arg-type]
-        provenance = dict(existing.provenance) if existing else {}
-        for name in clean:
-            provenance[name] = "manual"
-        ctx = self.context(project_id)
-        self.repo.save_metadata(
-            project_id,
-            updated,
-            provenance,
-            model=existing.model if existing else "",
-            context_hash=existing.context_hash if existing else ctx.context_hash,
-        )
-        self._drop_title_review_if_changed(project_id, clean)
-        return updated
+        return clean
 
     def _drop_title_review_if_changed(self, project_id: int, changed: dict[str, object]) -> None:
         # Editing text after the owner ticked "reviewed" withdraws that tick.
@@ -471,7 +483,17 @@ class PublishingService:
         """Validate and save rights. ``confirmed`` records the owner's own review date."""
         if self.videos.get(video_id) is None:
             raise PublishError("The source video is missing.")
-        cleaned = replace(
+        cleaned = self.clean_rights(rights, confirmed=confirmed)
+        problems = rt.validate_rights(cleaned)
+        if problems:
+            raise PublishError(" ".join(problems))
+        self.repo.save_rights(video_id, cleaned)
+        saved = self.repo.get_rights(video_id)
+        return saved if saved is not None else cleaned
+
+    def clean_rights(self, rights: Rights, *, confirmed: bool) -> Rights:
+        """The record exactly as :meth:`save_rights` would store it. Saves nothing."""
+        return replace(
             rights,
             source_title=md.clean_text(rights.source_title, 300),
             creator=md.clean_text(rights.creator, 200),
@@ -486,12 +508,6 @@ class PublishingService:
             user_confirmed=confirmed,
             reviewed_on=self.clock()[:10] if confirmed else "",
         )
-        problems = rt.validate_rights(cleaned)
-        if problems:
-            raise PublishError(" ".join(problems))
-        self.repo.save_rights(video_id, cleaned)
-        saved = self.repo.get_rights(video_id)
-        return saved if saved is not None else cleaned
 
     # ------------------------------------------------------------------ readiness
 
@@ -546,7 +562,11 @@ class PublishingService:
 
     def set_setting(self, project_id: int, key: str, value: str) -> None:
         """Record an upload setting the owner chose (audience, visibility)."""
-        allowed = {"audience": rd.AUDIENCES, "visibility": rd.VISIBILITIES}
+        allowed = {
+            "audience": rd.AUDIENCES,
+            "visibility": rd.VISIBILITIES,
+            "category": yt.CATEGORIES,
+        }
         if key not in allowed or value not in allowed[key]:
             raise PublishError("That choice is not available.")
         self.project(project_id)
@@ -565,9 +585,10 @@ class PublishingService:
                 return render
         return None
 
-    def _export_checks(
+    def export_checks(
         self, project: ShortProject, render: ShortRender | None
     ) -> tuple[bool, bool, bool]:
+        """``(a finished export exists, its file is intact, it matches the clip settings)``."""
         if render is None:
             return False, False, False
         path = render.output_path
@@ -630,7 +651,7 @@ class PublishingService:
         rights = self.rights(project.video_id)
         checks, settings, ack = self._readiness_row(project_id)
         render = self.latest_export(project_id)
-        exists, file_ok, current = self._export_checks(project, render)
+        exists, file_ok, current = self.export_checks(project, render)
         stored = self.repo.get_readiness(project_id)
         confirmed = bool(stored and stored.confirmed_at)
         valid = bool(

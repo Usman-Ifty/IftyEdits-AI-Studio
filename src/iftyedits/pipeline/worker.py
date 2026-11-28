@@ -26,6 +26,7 @@ from iftyedits.adapters.model_store import build_model_store
 from iftyedits.adapters.scenes import FFmpegSceneDetector
 from iftyedits.adapters.ytdlp import YtDlpDownloader
 from iftyedits.config import Settings
+from iftyedits.core.clip_models import ClipCandidate
 from iftyedits.core.errors import (
     IftyEditsError,
     ImportRecordError,
@@ -33,6 +34,7 @@ from iftyedits.core.errors import (
     JobOwnershipError,
 )
 from iftyedits.core.models import ALL_STAGES, Artifact, Job, Stage
+from iftyedits.core.moments import Limits
 from iftyedits.core.protocols import (
     CancelToken,
     MediaProber,
@@ -54,6 +56,8 @@ from iftyedits.pipeline.jobs import (
     UPLOAD_YOUTUBE,
     JobQueue,
 )
+from iftyedits.services import highlights
+from iftyedits.services.ai_clips import ClipRanker, SceneChooser, load_picks
 from iftyedits.services.clip_analysis import ClipAnalysisService
 from iftyedits.services.ingest import IngestService, build_vault
 from iftyedits.services.media_prep import MediaPrepService, clean_partials
@@ -61,9 +65,12 @@ from iftyedits.services.production import (
     ProductionOptions,
     ProductionService,
     Stages,
+    scene_ranges,
 )
-from iftyedits.services.shorts import ShortService
+from iftyedits.services.publishing import build_publishing_service
+from iftyedits.services.shorts import ShortService, subtitle_writer
 from iftyedits.services.transcription import TranscriptionService, options_from_settings
+from iftyedits.services.translation import LocalTranslator
 from iftyedits.services.url_ingest import UrlIngestService
 from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.db import open_database
@@ -105,6 +112,7 @@ def default_transcriber(settings: Settings) -> SpeechTranscriber:
 
 def default_downloader(settings: Settings) -> SourceDownloader:
     return YtDlpDownloader(
+        ffprobe_path=settings.ffprobe_path,
         ffmpeg_path=settings.ffmpeg_path,
         timeout_s=settings.url_download_timeout_s,
         max_filesize_mb=settings.url_max_filesize_mb,
@@ -240,6 +248,8 @@ class Worker:
                 self.prober,
                 lambda: self.export_transcoder_factory(settings),
                 load_face_detector(settings),
+                LocalTranslator(settings),
+                subtitle_writer(settings, self.conn),
             )
         return self._shorts
 
@@ -529,8 +539,72 @@ class Worker:
                 cancel=cancel,
             )
 
+        def joins(video_id: int) -> list[float]:
+            video = VideoRepository(self.conn).get(video_id)
+            return highlights.joins(self.settings, video.sha256) if video else []
+
+        publishing = build_publishing_service(self.settings, self.conn)
+        model = publishing.model
+
+        def rank(video_id: int, found: list[ClipCandidate]) -> dict[str, int]:
+            video = VideoRepository(self.conn).get(video_id)
+            if model is None or video is None:
+                return {}
+            link = VideoUrlRepository(self.conn).for_video(video_id)
+            transcripts = TranscriptRepository(self.conn)
+            transcript = transcripts.current(video_id)
+            segments = transcripts.segments(transcript.id) if transcript else []
+            picks = ClipRanker(self.settings, model).rank(
+                video.sha256,
+                link.title if link else video.original_filename,
+                found,
+                segments,
+            )
+            return {key: pick.score for key, pick in picks.items()}
+
+        def titles(video_id: int) -> dict[str, str]:
+            video = VideoRepository(self.conn).get(video_id)
+            if video is None:
+                return {}
+            picks = load_picks(self.settings, video.sha256)
+            return {key: pick.title for key, pick in picks.items() if pick.title}
+
+        def bounds(
+            video_id: int, chosen: list[ClipCandidate], max_length_s: float
+        ) -> dict[str, tuple[float, float]]:
+            video = VideoRepository(self.conn).get(video_id)
+            transcripts = TranscriptRepository(self.conn)
+            transcript = transcripts.current(video_id)
+            if video is None or video.duration_s is None or transcript is None:
+                return {}
+            link = VideoUrlRepository(self.conn).for_video(video_id)
+            return scene_ranges(
+                chosen,
+                transcripts.segments(transcript.id),
+                Limits(
+                    video.duration_s,
+                    max_length_s,
+                    tuple(highlights.joins(self.settings, video.sha256)),
+                ),
+                SceneChooser(model) if model else None,
+                link.title if link else video.original_filename,
+            )
+
+        def describe(project_id: int) -> None:
+            if model is not None and publishing.metadata(project_id) is None:
+                result = publishing.generate_metadata(project_id)
+                if not result.ok:
+                    logger.warning("Upload text not written: %s", result.message)
+
         return ProductionService(
-            Stages(fetch, prepare, transcribe, analyze), self.shorts(), ClipRepository(self.conn)
+            Stages(fetch, prepare, transcribe, analyze),
+            self.shorts(),
+            ClipRepository(self.conn),
+            rank=rank,
+            joins=joins,
+            describe=describe,
+            bounds=bounds,
+            titles=titles,
         )
 
     def _produce(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:

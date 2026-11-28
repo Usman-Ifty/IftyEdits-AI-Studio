@@ -125,7 +125,7 @@ def job_board() -> None:
     if failed:
         with st.expander(f"Errors ({len(failed)})"):
             for job in failed:
-                st.error(f"Job {job.id} ({job_target(job, names)}): {job.error}")
+                st.caption(f"Job {job.id} ({job_target(job, names)}): {job.error}")
 
 
 job_board()

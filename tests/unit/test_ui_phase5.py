@@ -1,4 +1,4 @@
-"""Phase 5: eight-section navigation, grouped pages, journey tracker and gallery states."""
+"""Phase 5: sidebar navigation, grouped pages, journey tracker and gallery states."""
 
 from __future__ import annotations
 
@@ -17,14 +17,16 @@ from tests.conftest import MakeMedia
 
 APP = Path(__file__).resolve().parents[2] / "app"
 SECTIONS = [
+    "Home",
+    "My Shorts",
+    "Upload",
+    "Settings",
     "Dashboard",
-    "Create Shorts",
+    "Import",
     "My Videos",
     "Clip Editor",
-    "Finished Shorts",
     "Analytics",
     "Processing Queue",
-    "Settings",
     "Guides & Help",
 ]
 WRAPPERS = {

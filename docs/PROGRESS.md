@@ -942,3 +942,72 @@ with FFmpeg and shaping: 1425 passed, 1 skipped. A fresh clone of commit `4bce30
 `uv sync --locked` and passed `iftyedits check` (schema 12). Still open: owner-approved real upload,
 real Google analytics, a real AI provider run, real-media review, better Hindi recognition, merge of
 the pull requests.
+
+## One-screen upload (2026-11-28)
+
+Added the **Upload** page, **Upload to YouTube** on gallery cards, drafted upload text and
+`approve_shown` (D41). Checkbox sentences now wrap instead of being cut off. Checked in a browser
+against a local stub of Google on scratch data: one approval, worker upload, shown as private;
+375 px without sideways scrolling. **Not verified with real Google**: no real upload was made.
+
+## Whole-picture layout (2026-11-28)
+
+Fixed Shorts of gaming videos showing only the creator's face (D42): new *whole picture* layout in
+rendering, one-click production, Clip Editor and `produce --layout`. Full suite with FFmpeg and
+shaping: 1526 passed, 1 skipped; Ruff, format and mypy clean. On the real GTA video the face camera
+box was found for all three Shorts and they were exported again; earlier exports are kept. Not
+verified: other creators' layouts, a camera that moves or changes size during a clip.
+
+## Split layout and English captions (2026-11-28)
+
+After owner feedback on D42 (D43): face camera on top and game below filling the screen, camera
+shown once; local English translation for captions, in one-click production, the Clip Editor and
+`produce --caption-language`. The three GTA Shorts were exported again; earlier exports are kept.
+Translation quality was only read on those three clips and contains mistakes. Not verified: other
+creators' layouts, a camera that moves during a clip.
+
+## Enlarged face camera kept out of the game panel (2026-11-28)
+
+Fixed the strip of the face camera at the right edge of the game panel when the camera is enlarged
+(D44). Full suite with FFmpeg and shaping: 1716 passed, 1 skipped; Ruff, format and mypy clean.
+The three GTA Shorts were exported again; they decode without errors and frames sampled three
+times per second showed no camera in the game panel. Earlier exports are kept. Not verified: other
+creators' layouts, a camera that moves to another place.
+
+## IftyClips: long streams, Claude, simpler screens (2026-11-28)
+
+Added best-parts download for long videos (D45), Claude ranking, subtitles and upload text (D46),
+and the Home page, four-page sidebar and YouTube-like Upload page (D47). Full suite with FFmpeg and
+shaping: 1755 passed, 1 skipped; Ruff, format and mypy clean. Home, Upload and the sidebar were
+checked in a browser at desktop width, Home and the sidebar at 375 px. **Not verified:** the real
+Claude API (no key), a real section download and join from YouTube, and a real upload.
+
+## Free Gemini option (2026-11-28)
+
+Gemini can be connected through `.env` (D48). **Not verified** against Google's live service.
+A live trial on sample text succeeded with `gemini-3.6-flash` (D49). Not tried on a real video.
+
+## Toast errors and option previews (2026-11-28)
+
+Errors are now notifications and Home previews layouts and subtitle styles (D50). Checked in a
+browser at desktop width and 375 px. The first real best-parts download of a long stream was seen
+running; its result was not checked yet.
+
+## Delete videos and Shorts (2026-11-28)
+
+Videos (some, all, or chosen by link) and single Shorts can be moved to the Trash from Home and My
+Shorts (D51). Checked in a browser on a throwaway library, at desktop width (a video by link) and
+375 px (one Short); deletion was not run on the real library.
+
+## Build-up, speaker camera, shorter editor, coloured toasts (2026-11-28)
+
+Clips get a build-up and a complete ending and stronger upload text (D52). The talking person's
+camera goes on top with the whole game beside it underneath, and Automatic is the default view
+(D53). The editor is shorter and toasts are coloured by kind (D54). `IftyClips.command` starts the
+app with a double-click.
+
+Face search and speaker choice were run on the 14 clips of one real two-streamer video: the main
+streamer was chosen in 13, and the one clip with a moving camera shows the whole picture. Editor,
+Upload page and a red toast were checked in a browser on the real library. Full suite with FFmpeg:
+1722 passed, 1 skipped (fewer than before because the split position setting and its test cases were removed); Ruff, format and mypy clean. **Not verified:** the new prompts and scene request against a real model, a new real
+production end to end, other videos' camera layouts, and a real upload.

@@ -40,13 +40,13 @@ from iftyedits.core.models import (
     Stage,
 )
 from iftyedits.core.scoring import CATEGORY_LABELS, SCORING_VERSION
-from iftyedits.core.shorts import CAPTION_PRESETS
+from iftyedits.core.shorts import CAPTION_LANGUAGES, CAPTION_PRESETS, CAPTIONS_ENGLISH
 from iftyedits.core.sources import PERMISSION_NOTICE, parse_video_url
 from iftyedits.pipeline.jobs import JobQueue
 from iftyedits.pipeline.worker import Worker
 from iftyedits.services.analytics import build_analytics_service
 from iftyedits.services.ingest import IngestService, build_vault, discover, validate_source
-from iftyedits.services.production import ProductionOptions
+from iftyedits.services.production import LAYOUT_AUTO, LAYOUT_CHOICES, ProductionOptions
 from iftyedits.services.subtitles import EXPORT_FORMATS, export
 from iftyedits.services.transcription import options_from_settings, transcription_blocker
 from iftyedits.storage.clips import ClipRepository
@@ -224,6 +224,8 @@ def cmd_produce(settings: Settings, args: argparse.Namespace) -> int:
             max_clips=args.clips,
             min_score=args.min_score,
             caption_preset=args.captions,
+            layout=args.layout,
+            caption_language=args.caption_language,
             model=args.model,
             language=args.language,
             force=args.force,
@@ -960,6 +962,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clips", type=int, default=5, help="most Shorts to make (default 5)")
     p.add_argument("--min-score", type=float, default=40.0, help="skip weaker suggestions")
     p.add_argument("--captions", choices=sorted(CAPTION_PRESETS), default="highlight")
+    p.add_argument(
+        "--layout",
+        choices=LAYOUT_CHOICES,
+        default=LAYOUT_AUTO,
+        help="auto: face camera on top and game below when there is a camera; split: the "
+        "same, forced; full: whole picture on a blurred background; crop: fill the screen",
+    )
+    p.add_argument(
+        "--caption-language",
+        choices=CAPTION_LANGUAGES,
+        default=CAPTIONS_ENGLISH,
+        help="english: translate other speech into English; spoken: the words as said",
+    )
     p.add_argument("--model", help="speech model (default from settings)")
     p.add_argument("--language", help="spoken language code (default: detect)")
     p.add_argument("--min-length", type=float, default=10.0, help="shortest Short in seconds")

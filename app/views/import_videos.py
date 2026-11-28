@@ -18,16 +18,20 @@ from iftyedits.services.ingest import discover, validate_source
 from iftyedits.services.production import ProductionOptions
 from iftyedits.storage.db import open_database
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import theme
+from iftyedits.ui import notify, theme
 from iftyedits.ui.formatting import human_size, job_row
-from iftyedits.ui.shorts import CAPTION_PRESET_LABELS
+from iftyedits.ui.shorts import (
+    CAPTION_LANGUAGE_LABELS,
+    CAPTION_PRESET_LABELS,
+    PRODUCTION_LAYOUT_LABELS,
+)
 
 settings = Settings.from_env()
 SCAN_KEY = "import_scan"
 
 st.markdown(
     theme.hero(
-        "Create Shorts",
+        "Import",
         "Paste a YouTube link to produce Shorts in one go, or add a video file from this Mac.",
     ),
     unsafe_allow_html=True,
@@ -57,6 +61,20 @@ with tab_url:
                 index=list(CAPTION_PRESET_LABELS).index("highlight"),
                 format_func=lambda key: CAPTION_PRESET_LABELS[key],
             )
+            layout = st.selectbox(
+                "Picture layout",
+                list(PRODUCTION_LAYOUT_LABELS),
+                format_func=lambda key: PRODUCTION_LAYOUT_LABELS[key],
+                help="Gaming and reaction videos with a face camera show the camera on top "
+                "and the game below, filling the screen.",
+            )
+            language = st.selectbox(
+                "Caption language",
+                list(CAPTION_LANGUAGE_LABELS),
+                format_func=lambda key: CAPTION_LANGUAGE_LABELS[key],
+                help="English captions are machine translations made on this Mac. Read them "
+                "before you upload.",
+            )
             review = st.checkbox(
                 "Review the picks before rendering",
                 help="Selects the best clips and stops. Check them in the Clip Editor, then "
@@ -79,6 +97,8 @@ with tab_url:
                         min_score=float(min_score),
                         caption_preset=preset,
                         review_only=review,
+                        layout=layout,
+                        caption_language=language,
                     ).validate()
                     job_id, created = queue.enqueue_production(
                         options.as_payload(), url=video_url.canonical
@@ -90,7 +110,7 @@ with tab_url:
                 "Follow it on the Processing Queue page."
             )
         except (IftyEditsError, ValueError) as exc:
-            st.error(str(exc))
+            notify.error(exc)
 
 with tab_file:
     st.write(
@@ -120,7 +140,7 @@ with tab_file:
                 skipped = []
             st.session_state[SCAN_KEY] = {"files": [str(f) for f in files], "skipped": skipped}
         except IftyEditsError as exc:
-            st.error(str(exc))
+            notify.error(exc)
 
     scan = st.session_state.get(SCAN_KEY)
     if scan:

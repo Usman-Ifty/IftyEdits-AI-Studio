@@ -34,6 +34,8 @@ from iftyedits.storage.ai import AiRepository
 log = logging.getLogger(__name__)
 
 _SETTING_KEYS = ("mode", "monthly_usd", "monthly_tokens", "hard", "max_output_tokens")
+TEST_REPLY_TOKENS = 1024
+"""Room for a one-word answer from a model whose thinking counts against the limit."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,6 +271,7 @@ def build_text_model(
             settings.llm_model.strip(),
             settings.llm_api_key.get_secret_value(),
             settings.llm_timeout_s,
+            max_retries=settings.ai_max_retries,
         )
     if claude is None and ollama is None:
         return None
@@ -285,8 +288,12 @@ def probe_ollama(settings: Settings, timeout_s: float = 3.0) -> str:
     if not url.startswith(("http://", "https://")):
         return "The endpoint must be an http:// or https:// address."
     host = endpoint_host(settings.llm_base_url) or "that address"
+    request = urllib.request.Request(url)  # noqa: S310 - scheme checked above
+    key = settings.llm_api_key.get_secret_value()
+    if key:
+        request.add_unredirected_header("Authorization", f"Bearer {key}")
     try:
-        with urllib.request.urlopen(url, timeout=timeout_s) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=timeout_s) as response:  # noqa: S310
             raw = response.read(1_000_000)
     except urllib.error.HTTPError as exc:
         return f"The endpoint at {host} answered HTTP {exc.code}."
@@ -295,7 +302,11 @@ def probe_ollama(settings: Settings, timeout_s: float = 3.0) -> str:
     wanted = settings.llm_model.strip()
     try:
         data = json.loads(raw)
-        names = [str(m.get("id", "")) for m in data.get("data", []) if isinstance(m, dict)]
+        names = [
+            str(m.get("id", "")).removeprefix("models/")  # Gemini prefixes its model names
+            for m in data.get("data", [])
+            if isinstance(m, dict)
+        ]
     except (ValueError, AttributeError):
         return f"Reachable at {host}, but the model list could not be read."
     if not wanted:
@@ -320,7 +331,7 @@ def check_claude(settings: Settings) -> str:
         max_retries=0,
     )
     try:
-        model.complete("Reply with the single word OK.", "ping", max_tokens=16)
+        model.complete("Reply with the single word OK.", "ping", max_tokens=TEST_REPLY_TOKENS)
     except LlmError as exc:
         return f"Claude test failed: {exc}"
     used = model.last_usage
@@ -340,7 +351,7 @@ def check_local(settings: Settings) -> str:
         min(settings.llm_timeout_s, 60.0),
     )
     try:
-        model.complete("Reply with the single word OK.", "ping", max_tokens=16)
+        model.complete("Reply with the single word OK.", "ping", max_tokens=TEST_REPLY_TOKENS)
     except LlmError as exc:
         return f"Local model test failed: {exc}"
     return f"Local model {settings.llm_model.strip()} answered."

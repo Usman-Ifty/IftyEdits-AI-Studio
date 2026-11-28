@@ -139,7 +139,9 @@ class YouTubeUploadService:
         package = build_package(self.publishing, project_id)
         settings, _ = self.publishing.choices(project_id)
         path = render.output_path
+        category = settings.get("category", yt.DEFAULT_CATEGORY_ID)
         return yt.UploadDetails(
+            category_id=category,
             project_id=project_id,
             render_id=render.id,
             file_name=path.name,
@@ -186,13 +188,53 @@ class YouTubeUploadService:
         start = self._now().replace(hour=0, minute=0, second=0, microsecond=0)
         return self.repo.started_since(start.isoformat())
 
+    def already_uploaded(self, project_id: int, file_sha256: str) -> bool:
+        """True when this exact file was uploaded before for this Short."""
+        return any(
+            other.status == yt.UPLOADED and other.details.get("file_sha256") == file_sha256
+            for other in self.repo.list_for_project(project_id, 50)
+        )
+
+    def limit_problem(self) -> str:
+        """Why another upload cannot start today (empty when it can)."""
+        limit = self.settings.youtube_daily_upload_limit
+        if limit and self.uploads_today() >= limit:
+            return (
+                f"The studio's own daily limit of {limit} uploads is reached (it protects your "
+                "YouTube quota). Try tomorrow or raise IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT."
+            )
+        return ""
+
     def approve(self, upload_id: int, typed: str, *, allow_duplicate: bool = False) -> int:
-        """The owner's explicit approval of a draft. Queues the upload and returns the job id."""
+        """The owner's typed approval of a draft. Queues the upload and returns the job id."""
+        record = self._draft(upload_id)
+        if typed.strip() != yt.APPROVAL_TEXT:
+            raise UploadNotApprovedError(f"Type exactly “{yt.APPROVAL_TEXT}” to approve.")
+        return self._queue_approved(record, allow_duplicate)
+
+    def approve_shown(
+        self, upload_id: int, shown_fingerprint: str, *, allow_duplicate: bool = False
+    ) -> int:
+        """The owner's approval by button, on a screen that showed exactly these details.
+
+        ``shown_fingerprint`` is the fingerprint of what was on screen when the button was
+        pressed. A draft that differs from it in any field is refused.
+        """
+        record = self._draft(upload_id)
+        if record.fingerprint != shown_fingerprint:
+            raise UploadNotApprovedError(
+                "The details are not the ones you saw, so nothing was approved."
+            )
+        return self._queue_approved(record, allow_duplicate)
+
+    def _draft(self, upload_id: int) -> UploadRecord:
         record = self.repo.get(upload_id)
         if record is None or record.status != yt.DRAFT:
             raise UploadNotApprovedError("That upload is not waiting for approval.")
-        if typed.strip() != yt.APPROVAL_TEXT:
-            raise UploadNotApprovedError(f"Type exactly “{yt.APPROVAL_TEXT}” to approve.")
+        return record
+
+    def _queue_approved(self, record: UploadRecord, allow_duplicate: bool) -> int:
+        upload_id = record.id
         self._require_ready(record.project_id)
         current = self._details(
             record.project_id,
@@ -205,23 +247,16 @@ class YouTubeUploadService:
                 "so it was not approved. Discard this draft, then press “Review upload "
                 "details” again."
             )
-        if not allow_duplicate:
-            for other in self.repo.list_for_project(record.project_id, 50):
-                if (
-                    other.status == yt.UPLOADED
-                    and other.details.get("file_sha256") == record.details["file_sha256"]
-                ):
-                    raise UploadNotApprovedError(
-                        "This exact video was already uploaded. Tick “upload again” if you "
-                        "really want a second copy."
-                    )
-        limit = self.settings.youtube_daily_upload_limit
-        if limit and self.uploads_today() >= limit:
-            raise YouTubeQuotaError(
-                f"The studio's own daily limit of {limit} uploads is reached (it protects your "
-                "YouTube quota). Try tomorrow or raise IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT.",
-                yt.KIND_QUOTA,
+        if not allow_duplicate and self.already_uploaded(
+            record.project_id, str(record.details["file_sha256"])
+        ):
+            raise UploadNotApprovedError(
+                "This exact video was already uploaded. Tick “upload again” if you "
+                "really want a second copy."
             )
+        problem = self.limit_problem()
+        if problem:
+            raise YouTubeQuotaError(problem, yt.KIND_QUOTA)
         if not self.repo.approve(upload_id, record.fingerprint):
             raise UploadNotApprovedError("That upload is no longer waiting for approval.")
         job_id = self.queue.enqueue(UPLOAD_YOUTUBE, {"upload_id": upload_id})
@@ -302,6 +337,7 @@ class YouTubeUploadService:
     def _as_details(record: UploadRecord) -> yt.UploadDetails:
         d = record.details
         return yt.UploadDetails(
+            category_id=str(d.get("category_id", yt.DEFAULT_CATEGORY_ID)),
             project_id=int(d["project_id"]),
             render_id=int(d["render_id"]),
             file_name=str(d["file_name"]),
