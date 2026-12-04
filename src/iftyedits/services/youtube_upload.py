@@ -13,7 +13,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from iftyedits.adapters.youtube import (
@@ -24,6 +24,7 @@ from iftyedits.adapters.youtube import (
 )
 from iftyedits.config import Settings, project_home
 from iftyedits.core import readiness as rd
+from iftyedits.core import schedule as sc
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import (
     JobCancelledError,
@@ -33,6 +34,7 @@ from iftyedits.core.errors import (
     YouTubeNotConfiguredError,
     YouTubeQuotaError,
 )
+from iftyedits.core.reach import parse_time
 from iftyedits.pipeline.jobs import UPLOAD_YOUTUBE, JobQueue
 from iftyedits.services.publishing import PublishingService
 from iftyedits.services.upload_package import build_package
@@ -43,6 +45,9 @@ ClientFactory = Callable[[], YouTubeClient]
 
 PROCESSING_CHECKS = 20
 PROCESSING_WAIT_S = 15.0
+SCHEDULE_KEPT = "YouTube confirmed the publish time."
+SCHEDULE_MISSING = "Schedule not confirmed: YouTube did not keep the publish time."
+SCHEDULE_UNCHECKED = "Schedule not checked: YouTube could not be asked."
 THUMBNAIL_SET = "Thumbnail set."
 THUMBNAIL_EARLY = "Thumbnail sent while YouTube was still processing. Check it in YouTube Studio."
 
@@ -173,6 +178,7 @@ class YouTubeUploadService:
             tags=tuple(str(t) for t in package["search_tags"]),
             visibility=settings.get("visibility", ""),
             made_for_kids=settings.get("audience", "") == "for_kids",
+            publish_at=settings.get("publish_at", ""),
             channel_id=channel_id,
             channel_title=channel_title,
         )
@@ -211,6 +217,10 @@ class YouTubeUploadService:
         """Why uploads may not go to this channel (empty when they may)."""
         return yt.wrong_channel(self.settings.youtube_channel_id, channel_id, channel_title)
 
+    def now(self) -> datetime:
+        """The current time (replaceable in tests)."""
+        return self._now()
+
     def uploads_today(self) -> int:
         """Uploads started since 00:00 UTC."""
         start = self._now().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -226,7 +236,7 @@ class YouTubeUploadService:
     def limit_problem(self) -> str:
         """Why another upload cannot start today (empty when it can)."""
         limit = self.settings.youtube_daily_upload_limit
-        if limit and self.uploads_today() >= limit:
+        if limit and self.uploads_today() + self.repo.waiting() >= limit:
             return (
                 f"The studio's own daily limit of {limit} uploads is reached (it protects your "
                 "YouTube quota). Try tomorrow or raise IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT."
@@ -287,6 +297,9 @@ class YouTubeUploadService:
                 "This exact video was already uploaded. Tick “upload again” if you "
                 "really want a second copy."
             )
+        late = self._schedule_problem(record, sc.APPROVAL_LEAD)
+        if late:
+            raise UploadNotApprovedError(late)
         problem = self.limit_problem()
         if problem:
             raise YouTubeQuotaError(problem, yt.KIND_QUOTA)
@@ -295,6 +308,17 @@ class YouTubeUploadService:
         job_id = self.queue.enqueue(UPLOAD_YOUTUBE, {"upload_id": upload_id})
         self.repo.set_job(upload_id, job_id)
         return job_id
+
+    def _schedule_problem(self, record: UploadRecord, lead: timedelta) -> str:
+        stamp = str(record.details.get("publish_at", ""))
+        return sc.problem(stamp, self._now(), lead) if stamp else ""
+
+    def remaining_today(self) -> int | None:
+        """Uploads that can still be approved today, or None when there is no limit."""
+        limit = self.settings.youtube_daily_upload_limit
+        if not limit:
+            return None
+        return max(0, limit - self.uploads_today() - self.repo.waiting())
 
     def retry(self, upload_id: int) -> int:
         """Retry an approved upload that failed. Everything is re-verified when it runs."""
@@ -362,6 +386,10 @@ class YouTubeUploadService:
             raise
         self.repo.succeed(upload_id, video_id)
         approved = self._as_details(record)
+        if approved.publish_at:
+            self.repo.note_schedule(
+                upload_id, self._read_schedule(client, video_id, approved.publish_at)
+            )
         if approved.thumbnail_name:
             # the video is up whatever happens to its picture
             if on_progress:
@@ -372,6 +400,22 @@ class YouTubeUploadService:
         if done is None:
             raise UploadNotApprovedError("The upload record disappeared.")
         return done
+
+    @staticmethod
+    def _read_schedule(client: YouTubeClient, video_id: str, wanted: str) -> str:
+        """Ask YouTube whether it kept the publish time. Says what it answered."""
+        try:
+            items = client.video_list([video_id]).get("items") or []
+            status = items[0]["status"]
+            kept = str(status.get("publishAt", ""))
+        except (YouTubeError, AttributeError, IndexError, KeyError, TypeError):
+            return f"{SCHEDULE_UNCHECKED} Check it in YouTube Studio."
+        moment = parse_time(kept)
+        if moment is not None and moment == sc.parse_utc(wanted):
+            return SCHEDULE_KEPT
+        if status.get("privacyStatus") == "public":
+            return f"{SCHEDULE_MISSING} The video is already public. Check it in YouTube Studio."
+        return f"{SCHEDULE_MISSING} Set the time in YouTube Studio."
 
     def _send_thumbnail(
         self,
@@ -429,6 +473,7 @@ class YouTubeUploadService:
             thumbnail_name=str(d.get("thumbnail_name", "")),
             thumbnail_size=int(d.get("thumbnail_size", 0)),
             thumbnail_sha256=str(d.get("thumbnail_sha256", "")),
+            publish_at=str(d.get("publish_at", "")),
         )
 
     def _export_path(self, record: UploadRecord) -> Path:
@@ -440,6 +485,9 @@ class YouTubeUploadService:
     def _verify(self, record: UploadRecord) -> None:
         """Everything approved must still be true, including the destination channel."""
         self._require_ready_for_worker(record.project_id)
+        late = self._schedule_problem(record, sc.UPLOAD_LEAD)
+        if late:
+            raise UploadNotApprovedError(f"Nothing was uploaded. {late}")
         approved = self._as_details(record)
         current = self._details(approved.project_id, approved.channel_id, approved.channel_title)
         if current is None or current.fingerprint() != record.fingerprint:

@@ -22,6 +22,7 @@ from iftyedits.core import metadata as md
 from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
 from iftyedits.core import safety as sf
+from iftyedits.core import schedule as sc
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import PublishError, UploadNotApprovedError
 from iftyedits.core.metadata import Metadata
@@ -60,6 +61,8 @@ class Choices:
     """A YouTube category id, or empty to keep the saved one."""
     thumbnail: str = ""
     """Name of the thumbnail to set after the upload, or empty for none."""
+    publish_at: str = ""
+    """UTC stamp at which YouTube makes the private upload public, or empty."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +187,7 @@ class QuickUploadService:
             description=description_with_hashtags(meta, attribution, rights.source_url),
             tags=meta.tags,
             visibility=choices.visibility,
+            publish_at=choices.publish_at,
             made_for_kids=choices.audience == "for_kids",
             channel_id=channel[0] if channel else "",
             channel_title=channel[1] if channel else "",
@@ -197,6 +201,10 @@ class QuickUploadService:
         if choices.audience not in ("not_for_kids", "for_kids"):
             problems.append("Choose whether the video is made for kids.")
         problems.extend(self._review_problems(project_id))
+        if choices.publish_at:
+            late = sc.problem(choices.publish_at, self.youtube.now())
+            if late:
+                problems.append(late)
         before = self.youtube.already_uploaded(project_id, details.file_sha256)
         if before and not choices.upload_again:
             problems.append("This exact video was already uploaded. Tick “upload again”.")
@@ -265,6 +273,7 @@ class QuickUploadService:
             publishing.record_manual_review(project_id, REVIEW_NOTE)
         publishing.set_setting(project_id, "audience", choices.audience)
         publishing.set_setting(project_id, "visibility", choices.visibility)
+        publishing.set_setting(project_id, "publish_at", choices.publish_at)
         if choices.category:
             publishing.set_setting(project_id, "category", choices.category)
         publishing.set_thumbnail(project_id, choices.thumbnail)

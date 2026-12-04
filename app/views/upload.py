@@ -26,7 +26,7 @@ from iftyedits.storage.db import open_database
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRepository
 from iftyedits.storage.thumbnails import thumbnail_path
-from iftyedits.ui import chrome, notify, theme, youtube_panel
+from iftyedits.ui import chrome, notify, theme, watch, youtube_panel
 from iftyedits.ui.formatting import escape_markdown, human_size
 from iftyedits.ui.shorts import clock
 
@@ -50,11 +50,12 @@ st.markdown(
 
 def _text_keys(project_id: int) -> tuple[str, str, str, str]:
     """Widget keys of the title, description, hashtags and tags."""
+    version = watch.version(settings, project_id)
     return (
-        f"up-title-{project_id}",
-        f"up-desc-{project_id}",
-        f"up-hash-{project_id}",
-        f"up-tags-{project_id}",
+        f"up-title-{project_id}-{version}",
+        f"up-desc-{project_id}-{version}",
+        f"up-hash-{project_id}-{version}",
+        f"up-tags-{project_id}-{version}",
     )
 
 
@@ -442,7 +443,8 @@ with closing(open_database(settings.db_path)) as conn:
     channel = _channel(service)
     render = publishing.latest_export(pid)
     keys = _text_keys(pid)
-    _ai_button(publishing, pid, "Write title, description and tags with AI", keys)
+    watch.control(settings, pid, "up")
+    _ai_button(publishing, pid, "Write title, description and tags with AI (words only)", keys)
     defaults = service.defaults(pid)
     stored = publishing.metadata(pid)
     settings_saved = publishing.choices(pid)[0]

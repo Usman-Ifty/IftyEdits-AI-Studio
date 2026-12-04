@@ -105,6 +105,12 @@ class Settings(BaseSettings):
     image_model: str = "gemini-nano-banana-2.1"
     image_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     image_timeout_s: float = Field(default=180.0, gt=0, le=600)
+    video_api_key: SecretStr = SecretStr("")
+    """Key for the model that watches clips; empty uses ``llm_api_key`` when that is Gemini's."""
+    video_models: str = ""
+    """Comma-separated models that watch clips; empty uses the text models."""
+    video_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    video_timeout_s: float = Field(default=300.0, gt=0, le=900)
     llm_timeout_s: float = Field(default=180.0, gt=0, le=3600)
     llm_max_transcript_chars: int = Field(default=12000, ge=500, le=200000)
     # Phase 6.10: Claude (Anthropic Messages API) and provider choice. The key is read from the

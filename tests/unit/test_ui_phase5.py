@@ -20,6 +20,7 @@ SECTIONS = [
     "Home",
     "My Shorts",
     "Upload",
+    "Schedule",
     "Analytics",
     "What to Clip",
     "Settings",

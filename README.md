@@ -263,6 +263,13 @@ Variables: `IFTYEDITS_YOUTUBE_CLIENT_SECRETS`, `IFTYEDITS_YOUTUBE_TOKEN_PATH`,
 `IFTYEDITS_YOUTUBE_CHUNK_MB`, `IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`,
 `IFTYEDITS_YOUTUBE_CHANNEL_ID` (the only channel uploads may go to; empty allows the signed-in one).
 
+## Watching clips and scheduling
+
+Gemini can watch an exported Short and write its upload text (`IFTYEDITS_VIDEO_API_KEY` and
+`IFTYEDITS_VIDEO_MODELS` are optional; the Gemini writing key and models are used otherwise). The
+**Schedule** page uploads several approved Shorts as private with a time at which YouTube makes
+them public. Details are in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
 ## TikTok
 
 **Upload → TikTok** prepares one Short for posting by hand: the video file, a caption built from the

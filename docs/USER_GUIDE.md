@@ -645,6 +645,32 @@ video deletes its stored numbers. If you reconnect in Settings, allow detailed a
 
 The same is available as `iftyedits analytics [list|add|refresh]`.
 
+## Let Gemini watch a clip
+
+On **Upload** or **Schedule**, press **Let Gemini watch this clip and write everything**. A small
+copy of the exported Short is sent to Google; Gemini watches and listens, says what happens and
+writes the title ideas, description, hashtags, tags and thumbnail text. A title you typed yourself
+is kept. It needs a Gemini API key (the one used for AI writing works) and the background worker.
+On a free key, Google may use what you send to improve its products, and people there may review
+it. Read the result before using it: Gemini can be wrong about names and events.
+
+## Schedule several Shorts
+
+**Schedule** lists finished Shorts that were not uploaded, highest moment score first.
+
+1. Choose how many, the first day and the times of day. The suggested times come from your
+   Analytics data when there is enough, otherwise they are only a starting guess.
+2. For each Short: watch it, fix the text, answer the made-for-kids question and tick
+   **I watched this video. Schedule it.**
+3. Check **Exactly what will be sent**, then press **Approve and schedule**.
+
+The videos upload now as private. YouTube makes each one public at its time, so the Mac only needs
+to stay on until the uploads finish. A time must be at least 30 minutes ahead; if it has come
+within 5 minutes before the upload starts, nothing is sent. After an upload the studio asks
+YouTube whether it kept the time; check **Scheduled so far** and YouTube Studio. To change or
+cancel a time after the upload, use YouTube Studio. The daily upload limit (default 5) counts
+approvals that are still waiting.
+
 ## What to Clip
 
 Search YouTube for a topic (for example `GTA 6 stream highlights`), for the last 1, 7 or 30 days.

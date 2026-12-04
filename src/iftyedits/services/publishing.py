@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -22,6 +22,7 @@ from iftyedits.core import prompts
 from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
 from iftyedits.core import safety as sf
+from iftyedits.core import schedule as sc
 from iftyedits.core import usage as us
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import LlmError, LlmUnavailableError, PublishError
@@ -232,25 +233,46 @@ class PublishingService:
         notice = str(getattr(self.model, "notice", "") or "")
         if notice:
             notes = [*notes, notice]
+        done = self.save_generated(project_id, wanted, values, self.model.name, ctx.context_hash)
+        return GenerationResult(True, "Metadata saved.", tuple(notes), done)
+
+    def save_generated(
+        self,
+        project_id: int,
+        wanted: Sequence[str],
+        values: Mapping[str, object],
+        model: str,
+        context_hash: str,
+        *,
+        replace_title: bool = False,
+    ) -> tuple[str, ...]:
+        """Save AI-written fields and return the groups that arrived.
+
+        With ``replace_title`` the recommended title also replaces an earlier AI title. A title
+        the owner typed is never replaced.
+        """
+        existing = self.repo.get_metadata(project_id)
+        current = existing.metadata if existing else Metadata()
         updated = current.with_values(**values)
         provenance = dict(existing.provenance) if existing else {}
         for name in values:
             provenance[name] = "ai"
-        if "titles" in values and not updated.selected_title:
+        replaceable = not updated.selected_title or (
+            replace_title and provenance.get("selected_title") != "manual"
+        )
+        if "titles" in values and replaceable:
             updated = updated.with_values(selected_title=updated.recommended_title)
             provenance["selected_title"] = "ai"
-        elif "titles" in values:
-            # a regenerated list never overwrites a title the user already chose
-            pass
         self.repo.save_metadata(
             project_id,
             updated,
             provenance,
-            model=self.model.name,
-            context_hash=ctx.context_hash,
+            model=model,
+            context_hash=context_hash,
         )
-        done = tuple(g for g in wanted if any(n in values for n in md.GROUPS[g]))
-        return GenerationResult(True, "Metadata saved.", tuple(notes), done)
+        if "titles" in values:
+            self._drop_title_review_if_changed(project_id, dict(values))
+        return tuple(g for g in wanted if any(n in values for n in md.GROUPS[g]))
 
     def edit_metadata(self, project_id: int, **values: object) -> Metadata:
         """Save the owner's edits. Values are validated and marked as manual."""
@@ -582,7 +604,10 @@ class PublishingService:
             "visibility": rd.VISIBILITIES,
             "category": yt.CATEGORIES,
         }
-        if key not in allowed or value not in allowed[key]:
+        if key == "publish_at":
+            if value and sc.parse_utc(value) is None:
+                raise PublishError("The publish time is not valid.")
+        elif key not in allowed or value not in allowed[key]:
             raise PublishError("That choice is not available.")
         self.project(project_id)
         _, settings, _ = self._readiness_row(project_id)

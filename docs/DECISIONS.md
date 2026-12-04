@@ -1171,3 +1171,38 @@ Tailscale Funnel or another public tunnel would let strangers use the app.
 
 **Trade-offs.** The Mac must be on and awake, and each viewing device needs Tailscale. Anyone
 added to the tailnet has full use of the app.
+
+## D67 — Gemini watches the exported Short (2026-12-04)
+
+**Context.** The owner found titles unrelated to the clips. The writing model saw only the
+transcript.
+
+**Decision.** On the owner's button press, a 360-pixel-wide, 10 fps copy of the export is sent
+inline to Gemini `generateContent`, which returns the metadata and a description of what happens.
+The copy is made in `data/derived/watch/` and deleted. It runs as a background job.
+
+**Alternatives.** The Files API keeps a file at Google for up to 48 hours and needs upload and
+polling steps; a small inline copy is enough for clips up to ten minutes. The Interactions API is
+newer, but its reply shape is documented inconsistently.
+
+**Trade-offs.** The video leaves the Mac; free-tier content may be used by Google and read by
+reviewers. `generateContent` is described as legacy, still supported. Names and events can still
+be wrong.
+
+## D68 — Scheduled publishing, approved per Short (2026-12-04)
+
+**Context.** The owner asked for top Shorts to be posted automatically on a schedule. This lifts
+the earlier instruction not to add scheduling. Project rules still forbid upload or publication
+without explicit approval.
+
+**Decision.** A **Schedule** page orders waiting Shorts by moment score and proposes times. The
+owner ticks each Short, answers the audience question and approves once, seeing every detail. Each
+becomes a normal approved upload, private with `publishAt`; the time is part of the fingerprint. A
+close or past time is refused at approval and again before sending.
+
+**Alternatives.** Posting without approval, or downloading and reposting other people's videos on
+a timer, was rejected: it breaks the project rules and risks strikes. Holding files on the Mac
+until the time would need it to be awake then.
+
+**Trade-offs.** The owner must still look at each Short. Schedules can only be changed in YouTube
+Studio. Views are not guaranteed.

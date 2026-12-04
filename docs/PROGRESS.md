@@ -1139,3 +1139,10 @@ check, script files tried and the live connection answered through the private a
 connection from another website's origin was refused. The built-in browser blocked the files, so
 the page was not seen rendered there. The owner reported that the address opens on their phone;
 making or uploading a Short from the phone has not been tried.
+
+## Gemini watching and scheduled publishing (2026-12-04)
+
+**Let Gemini watch this clip** (D67) and the **Schedule** page (D68), with migration
+`0015_schedule.sql`. Real check: `gemini-3.6-flash` watched two exported Shorts from the running app
+and the new text appeared on the Schedule page. The page read the real channel. Scheduling is
+tested against the local YouTube stub only: no real scheduled upload has been made.

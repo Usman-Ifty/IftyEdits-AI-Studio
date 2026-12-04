@@ -5,11 +5,12 @@ Pure functions and data only. Nothing here talks to Google or the disk.
 Safety rules encoded here (see docs/YOUTUBE.md):
 
 * ``private``, ``unlisted`` or ``public`` can be uploaded, as the owner chose and approved it.
-  The studio never makes ``public`` a default, never schedules and never changes the visibility
-  of a video already uploaded.
+  The studio never makes ``public`` a default and never changes a video already uploaded.
+* A private upload can carry a publish time that the owner approved with it. YouTube then makes
+  the video public at that time. Nothing is scheduled without that approval.
 * An upload is tied to an approval of the exact file (SHA-256), title, description, tags,
-  visibility, audience and destination channel. Changing any of them changes the fingerprint
-  and voids the approval.
+  visibility, publish time, audience and destination channel. Changing any of them changes the
+  fingerprint and voids the approval.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass
 from urllib.parse import urlparse
+
+from iftyedits.core import schedule as sc
 
 SCOPES = (
     "https://www.googleapis.com/auth/youtube.upload",
@@ -93,6 +96,8 @@ class UploadDetails:
     """A picture of the Short's thumbnail folder to set after the upload, or empty for none."""
     thumbnail_size: int = 0
     thumbnail_sha256: str = ""
+    publish_at: str = ""
+    """When YouTube makes the private upload public (UTC stamp), or empty for no schedule."""
 
     def to_dict(self) -> dict[str, object]:
         """Plain dict for storage and display."""
@@ -103,6 +108,8 @@ class UploadDetails:
         if not self.thumbnail_name:
             for name in ("thumbnail_name", "thumbnail_size", "thumbnail_sha256"):
                 del data[name]  # as for approvals made before thumbnails existed
+        if not self.publish_at:
+            del data["publish_at"]  # and before schedules existed
         return data
 
     def fingerprint(self) -> str:
@@ -129,7 +136,12 @@ def validate(details: UploadDetails) -> list[str]:
     if details.category_id not in CATEGORIES:
         problems.append("Choose a category from the list.")
     if details.visibility not in ALLOWED_VISIBILITY:
-        problems.append("Choose Private, Unlisted or Public. Scheduling is not supported.")
+        problems.append("Choose Private, Unlisted or Public.")
+    if details.publish_at:
+        if details.visibility != "private":
+            problems.append("A scheduled video must be uploaded as private.")
+        if sc.parse_utc(details.publish_at) is None:
+            problems.append("The publish time is not valid.")
     if details.file_size <= 0 or not details.file_sha256:
         problems.append("There is no finished export file to upload.")
     if not details.file_name.lower().endswith(".mp4"):
@@ -160,6 +172,12 @@ def category_id_for(name: str) -> str:
 
 def video_resource(details: UploadDetails) -> dict[str, object]:
     """The ``videos.insert`` request body for an approved upload."""
+    status: dict[str, object] = {
+        "privacyStatus": details.visibility,
+        "selfDeclaredMadeForKids": details.made_for_kids,
+    }
+    if details.publish_at:
+        status["publishAt"] = details.publish_at
     return {
         "snippet": {
             "title": details.title,
@@ -167,10 +185,7 @@ def video_resource(details: UploadDetails) -> dict[str, object]:
             "tags": list(details.tags),
             "categoryId": details.category_id,
         },
-        "status": {
-            "privacyStatus": details.visibility,
-            "selfDeclaredMadeForKids": details.made_for_kids,
-        },
+        "status": status,
     }
 
 

@@ -105,7 +105,7 @@ def render(settings: Settings, project_id: int) -> None:
         theme.hero(
             "Upload to YouTube (optional)",
             "Review exactly what will be sent, then approve it. The video is uploaded with "
-            "the visibility you chose. The studio never schedules.",
+            "the visibility you chose. Scheduling is on the Schedule page.",
         ),
         unsafe_allow_html=True,
     )
@@ -273,6 +273,7 @@ def _draft(settings: Settings, service: YouTubeUploadService, record: UploadReco
             "Video file": f"{d['file_name']} · {human_size(int(d['file_size']))}",
             "File fingerprint (SHA-256)": str(d["file_sha256"])[:16] + "…",
             "Visibility": str(d["visibility"]).capitalize(),
+            **({"Becomes PUBLIC at (UTC)": str(d["publish_at"])} if d.get("publish_at") else {}),
             "Made for kids": "Yes" if d["made_for_kids"] else "No",
             "Title": str(d["title"]),
         }
@@ -341,7 +342,18 @@ def _outcome(settings: Settings, record: UploadRecord) -> None:
         st.markdown(theme.pill("Cancelled by you", "muted"), unsafe_allow_html=True)
     else:
         st.markdown(theme.pill(record.label, _TONES[record.status]), unsafe_allow_html=True)
-    if record.status == yt.UPLOADED and record.studio_url:
+    publish_at = str(record.details.get("publish_at", ""))
+    if record.status == yt.UPLOADED and record.studio_url and publish_at:
+        st.success(
+            f"Uploaded as private, scheduled for {publish_at} (UTC). "
+            f"[Open in YouTube Studio]({record.studio_url}) to change or cancel."
+        )
+        if record.schedule_note:
+            if record.schedule_note.startswith("Schedule not"):
+                st.warning(record.schedule_note)
+            else:
+                st.caption(record.schedule_note)
+    elif record.status == yt.UPLOADED and record.studio_url:
         sent = record.details.get("visibility")
         studio = f"[Open in YouTube Studio]({record.studio_url})"
         st.success(

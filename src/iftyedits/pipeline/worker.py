@@ -55,6 +55,7 @@ from iftyedits.pipeline.jobs import (
     RENDER_SHORT,
     TRANSCRIBE_VIDEO,
     UPLOAD_YOUTUBE,
+    WATCH_CLIP,
     JobQueue,
 )
 from iftyedits.services import highlights
@@ -397,6 +398,8 @@ class Worker:
             return self._produce(job, progress)
         if job.kind == UPLOAD_YOUTUBE:
             return self._upload_youtube(job, progress)
+        if job.kind == WATCH_CLIP:
+            return self._watch_clip(job, progress)
         raise IftyEditsError(f"Unknown job kind: {job.kind}")
 
     def _import(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:
@@ -708,6 +711,20 @@ class Worker:
 
         report = self.shorts().run_render(render_id, progress=on_progress, cancel=progress.cancel)
         return report.as_result(), report.summary()
+
+    def _watch_clip(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:
+        project_id = job.payload.get("project_id")
+        if not isinstance(project_id, int):
+            raise IftyEditsError("Watching job has no project_id")
+        from iftyedits.services.video_watch import build_video_watch_service
+
+        def on_progress(fraction: float, message: str) -> None:
+            progress.fraction = fraction
+            progress.message = message
+
+        service = build_video_watch_service(self.settings, self.conn)
+        seen = service.watch(project_id, progress=on_progress, cancel=progress.cancel)
+        return {"project_id": project_id, "summary": seen}, "Gemini watched the clip"
 
     def _upload_youtube(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:
         upload_id = job.payload.get("upload_id")

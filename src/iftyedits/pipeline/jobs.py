@@ -33,6 +33,7 @@ RENDER_SHORT = "render_short"
 FETCH_URL = "fetch_url"
 PRODUCE_VIDEO = "produce_video"
 UPLOAD_YOUTUBE = "upload_youtube"
+WATCH_CLIP = "watch_clip"
 ACTIVE_STATUSES = (JobStatus.QUEUED.value, JobStatus.RUNNING.value)
 CANCELLED_MESSAGE = "Cancelled by user"
 _COLUMNS = (
@@ -156,6 +157,23 @@ class JobQueue:
             if existing is not None:
                 return existing, False
             return self._insert(ANALYZE_CLIPS, {"video_id": video_id, "force": force}), True
+
+    def enqueue_watch(self, project_id: int) -> tuple[int, bool]:
+        """Queue Gemini watching a Short. Returns ``(job_id, created)``."""
+        with transaction(self.conn):
+            existing = self._active(WATCH_CLIP, "project_id", project_id)
+            if existing is not None:
+                return existing, False
+            return self._insert(WATCH_CLIP, {"project_id": project_id}), True
+
+    def latest_watch(self, project_id: int) -> Job | None:
+        """The newest watching job of a Short."""
+        row = self.conn.execute(
+            f"SELECT {_COLUMNS} FROM jobs WHERE kind = ? "  # noqa: S608
+            "AND json_extract(payload, '$.project_id') = ? ORDER BY id DESC LIMIT 1",
+            (WATCH_CLIP, project_id),
+        ).fetchone()
+        return _job(row) if row else None
 
     def enqueue_url_fetch(self, url: str, *, process: bool = False) -> tuple[int, bool]:
         """Queue a download of a validated canonical URL. Returns ``(job_id, created)``.

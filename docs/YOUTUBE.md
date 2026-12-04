@@ -174,3 +174,12 @@ thumbnail result note. Jobs use kind `upload_youtube`.
   only with an upload made here; one cannot be changed later from the studio.
 - One channel per sign-in (the first channel returned). Brand-account selection is not implemented.
 - Needs the background worker (`iftyedits ui` starts one) and keeps running until the upload finishes.
+
+## Scheduled publishing (added 2026-12-04)
+
+A private `videos.insert` may carry `status.publishAt`; YouTube publishes the video then, and a
+past time publishes at once (developers.google.com/youtube/v3/docs/videos, read 2026-12-04). The
+insert page does not mention `publishAt` explicitly, so the studio reads the video back with
+`videos.list` and reports whether the time was kept. Changing or cancelling a schedule needs
+`videos.update`, whose scopes the studio does not request: use YouTube Studio. Tested against the
+local stub only; no real scheduled upload has been made.
