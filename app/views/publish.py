@@ -28,8 +28,9 @@ from iftyedits.services.upload_package import (
 from iftyedits.storage.db import open_database
 from iftyedits.storage.shorts import ShortRepository
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import chrome, theme, youtube_panel
+from iftyedits.ui import chrome, notify, theme, youtube_panel
 from iftyedits.ui.formatting import utc_short
+from iftyedits.ui.publish import remaining_steps
 from iftyedits.ui.shorts import clock
 
 settings = Settings.from_env()
@@ -77,7 +78,7 @@ with closing(open_database(settings.db_path)) as conn:
         st.markdown(
             theme.empty_state(
                 "No Shorts to prepare yet",
-                "Open Create Shorts or the Clip Editor, make a Short and export it first.",
+                "Open Home or the Clip Editor, make a Short and export it first.",
             ),
             unsafe_allow_html=True,
         )
@@ -105,7 +106,7 @@ with closing(open_database(settings.db_path)) as conn:
 
     error = st.session_state.pop("publish-error", None)
     if error:
-        st.error(error)
+        notify.error(error)
     _flash()
 
     head = st.columns([3, 2])
@@ -119,6 +120,16 @@ with closing(open_database(settings.db_path)) as conn:
             st.caption("Writing and review by hand still work. Settings has the AI setup.")
         else:
             st.markdown(theme.pill(f"AI: {service.model.name}", "accent"), unsafe_allow_html=True)
+
+    todo = remaining_steps(report.items)
+    if todo:
+        total = sum(len(labels) for _, labels in todo)
+        where = "step" if todo[0][0] == "Edit Short" else "tab"
+        st.info(f"**Next:** open the **{todo[0][0]}** {where}. {total} thing(s) left.")
+        with st.expander("Everything that is left, in order"):
+            for tab, labels in todo:
+                st.markdown(f"**{tab}**")
+                st.markdown("\n".join(f"- {label}" for label in labels))
 
     if not ctx.has_speech:
         st.warning(
@@ -183,7 +194,7 @@ with closing(open_database(settings.db_path)) as conn:
             )
         outcome = st.session_state.pop("publish-gen", None)
         if outcome is not None:
-            (st.success if outcome.ok else st.error)(outcome.message)
+            (st.success if outcome.ok else notify.error)(outcome.message)
             for note in outcome.notes:
                 st.caption(f"Note: {note}")
         if stored and stored.model:
@@ -225,7 +236,7 @@ with closing(open_database(settings.db_path)) as conn:
         errors, warnings = md.title_issues(title)
         st.caption(f"{len(title)}/{md.TITLE_MAX} characters")
         for line in errors:
-            st.error(line)
+            notify.error(line)
         for line in warnings:
             st.warning(line)
 
@@ -254,7 +265,7 @@ with closing(open_database(settings.db_path)) as conn:
             description, md.clean_hashtags(hashtags_text.splitlines())
         )
         for line in d_err:
-            st.error(line)
+            notify.error(line)
         for line in d_warn:
             st.warning(line)
 
@@ -336,7 +347,7 @@ with closing(open_database(settings.db_path)) as conn:
                     )
                 st.session_state[f"pt-img-{pid}"] = (str(path), at)
             except IftyEditsError as exc:
-                st.error(f"Could not read that frame: {exc}")
+                notify.error(f"Could not read that frame: {exc}")
         shown = st.session_state.get(f"pt-img-{pid}")
         if shown:
             st.image(shown[0], caption=f"Frame at {shown[1]:.1f}s", width=240)
@@ -397,7 +408,7 @@ with closing(open_database(settings.db_path)) as conn:
             if review.status == sf.STATUS_UNAVAILABLE:
                 st.warning(review.note)
             elif review.status == sf.STATUS_FAILED:
-                st.error(f"The review could not finish: {review.note}")
+                notify.error_once(f"The review could not finish: {review.note}")
             elif review.status == sf.STATUS_MANUAL:
                 st.info(f"You recorded a manual review: {review.note}")
             elif review.summary:
@@ -660,7 +671,7 @@ with closing(open_database(settings.db_path)) as conn:
             tail = "" if item.done else f" — {item.detail}" if item.detail else ""
             st.write(f"{icon} {item.label}{tail}")
         for line in report.blockers:
-            st.error(line)
+            notify.error_once(line)
         for line in report.caveats:
             st.warning(line)
         if report.revoked:
@@ -710,7 +721,7 @@ with closing(open_database(settings.db_path)) as conn:
                     try:
                         path = write_package(service, pid, fmt)
                     except IftyEditsError as exc:
-                        st.error(str(exc))
+                        notify.error(exc)
                     else:
                         st.session_state[f"pk-saved-{pid}"] = str(path)
         saved_path = st.session_state.get(f"pk-saved-{pid}")

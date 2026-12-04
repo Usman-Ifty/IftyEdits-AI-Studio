@@ -37,7 +37,7 @@ def test_invalid_log_level_raises(tmp_path: Path) -> None:
 def test_processing_settings(tmp_path: Path) -> None:
     defaults = Settings.from_env({}, base_dir=tmp_path)
     assert (defaults.ffmpeg_path, defaults.proxy_encoder) == ("ffmpeg", "auto")
-    assert defaults.ffmpeg_timeout_s == 6 * 3600
+    assert defaults.ffmpeg_timeout_s == 24 * 3600
     custom = Settings.from_env(
         {"IFTYEDITS_PROXY_ENCODER": "libx264", "IFTYEDITS_FFMPEG_TIMEOUT_S": "90"},
         base_dir=tmp_path,
@@ -51,7 +51,7 @@ def test_processing_settings(tmp_path: Path) -> None:
 def test_clip_settings_defaults_and_overrides(tmp_path: Path) -> None:
     s = Settings.from_env({}, base_dir=tmp_path)
     assert (s.clip_min_s, s.clip_target_s, s.clip_max_s) == (15.0, 40.0, 60.0)
-    assert s.clip_max_candidates == 20 and s.clip_use_audio and s.clip_use_scenes
+    assert s.clip_max_candidates == 120 and s.clip_use_audio and s.clip_use_scenes
     s = Settings.from_env(
         {"IFTYEDITS_CLIP_MIN_S": "10", "IFTYEDITS_CLIP_USE_SCENES": "false"}, base_dir=tmp_path
     )

@@ -5,9 +5,11 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from iftyedits.core.clip_models import SceneCut
+from iftyedits.core.framing import FaceBox
+from iftyedits.core.highlights import Part
 from iftyedits.core.models import (
     EngineTranscription,
     MediaInfo,
@@ -18,6 +20,14 @@ from iftyedits.core.models import (
     TranscriptSegment,
 )
 from iftyedits.core.sources import SourceMetadata, VideoUrl
+
+
+class FaceDetector(Protocol):
+    """Finds where faces are in a still picture. It never identifies anyone."""
+
+    def detect(self, image: Path) -> list[FaceBox]:
+        """Faces in ``image``, or raise ``FaceDetectionError``."""
+        ...
 
 
 class MediaProber(Protocol):
@@ -96,6 +106,20 @@ class SpeechTranscriber(Protocol):
         ...
 
 
+class SpeechTranslator(Protocol):
+    """Writes the speech of a 16 kHz mono WAV file as timestamped English text."""
+
+    def translate(
+        self, audio: Path, language: str | None, *, cancel: CancelToken | None = None
+    ) -> Sequence[TranscriptSegment]:
+        """English segments timed from the start of ``audio``.
+
+        ``language`` is the spoken language if known. Raises ``TranscriptionError`` (or
+        ``JobCancelledError``).
+        """
+        ...
+
+
 class SpeechModelStore(Protocol):
     """Downloads and locates speech models in the local models directory."""
 
@@ -158,6 +182,37 @@ class SourceDownloader(Protocol):
         cancel: threading.Event | None = None,
     ) -> Path:
         """Download into ``directory`` (which must be empty and writable); return the file."""
+        ...
+
+
+@runtime_checkable
+class HighlightDownloader(SourceDownloader, Protocol):
+    """A downloader that can also fetch only chosen parts of a long video."""
+
+    def download_audio(
+        self,
+        url: VideoUrl,
+        directory: Path,
+        *,
+        progress: Callable[[float, str], None] | None = None,
+        cancel: threading.Event | None = None,
+    ) -> Path:
+        """Download only the sound into ``directory``; return the file."""
+        ...
+
+    def download_parts(
+        self,
+        url: VideoUrl,
+        directory: Path,
+        windows: Sequence[tuple[float, float]],
+        *,
+        progress: Callable[[float, str], None] | None = None,
+        cancel: threading.Event | None = None,
+    ) -> tuple[Path, list[Part]]:
+        """Download the ``(start_s, end_s)`` windows and join them into one file.
+
+        Returns the file and where each part landed in it.
+        """
         ...
 
 

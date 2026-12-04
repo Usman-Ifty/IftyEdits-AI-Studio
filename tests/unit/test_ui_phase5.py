@@ -1,4 +1,4 @@
-"""Phase 5: eight-section navigation, grouped pages, journey tracker and gallery states."""
+"""Phase 5: sidebar navigation, grouped pages, journey tracker and gallery states."""
 
 from __future__ import annotations
 
@@ -17,17 +17,23 @@ from tests.conftest import MakeMedia
 
 APP = Path(__file__).resolve().parents[2] / "app"
 SECTIONS = [
+    "Home",
+    "My Shorts",
+    "Upload",
+    "Schedule",
+    "Analytics",
+    "What to Clip",
+    "Settings",
     "Dashboard",
-    "Create Shorts",
+    "Import",
     "My Videos",
     "Clip Editor",
-    "Finished Shorts",
     "Processing Queue",
-    "Settings",
     "Guides & Help",
 ]
 WRAPPERS = {
-    "my_videos.py": {"library.py", "transcripts.py"},
+    "my_videos.py": {"library.py", "transcripts.py", "join.py"},
+    "analytics.py": {"analytics_reach.py", "analytics_timing.py", "analytics_videos.py"},
     "clip_editor.py": {"clips.py", "editor.py", "publish.py"},
 }
 
@@ -56,7 +62,7 @@ def _pages() -> list[tuple[str, str]]:
     return found
 
 
-def test_navigation_has_the_eight_sections_in_order() -> None:
+def test_navigation_has_every_section_in_order() -> None:
     assert [t for t, _ in _pages()] == SECTIONS
 
 
@@ -90,7 +96,7 @@ def test_new_pages_run(page: str, app_env: None) -> None:
 def test_an_empty_library_does_not_hide_the_transcripts_panel(app_env: None) -> None:
     app = _page("my_videos.py").run()
     assert any("No videos yet" in i.value for i in app.info)
-    assert len(app.tabs) == 2
+    assert len(app.tabs) == 3
     assert any("No videos imported yet" in i.value for i in app.info)
     assert any(
         "Transcripts" in str(m.value) or "transcript" in str(m.value).lower()

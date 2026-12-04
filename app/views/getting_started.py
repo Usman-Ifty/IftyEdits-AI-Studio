@@ -32,14 +32,18 @@ st.subheader("The fast way")
 st.markdown(
     theme.steps(
         [
-            "Open Create Shorts. Paste a YouTube link, or choose a video file on this Mac.",
-            "Press Produce Shorts. One job downloads or copies the video, prepares the "
+            "Open Home and paste a YouTube link. For a video file on this Mac, switch on "
+            "Show all tools and open Import.",
+            "Press Get Shorts. One job downloads or copies the video, prepares the "
             "audio, transcribes the speech, finds the best moments and renders each one.",
             "Watch the stages on Processing Queue. You can cancel at any time; "
             "finished Shorts are kept.",
-            "Open Finished Shorts to see every finished MP4 and where it is saved.",
-            "Want to change one? Open it in the Clip Editor (Edit Short) to trim, re-frame, "
-            "change the captions and export again.",
+            "Open My Shorts to see every finished MP4 and where it is saved.",
+            "Gaming or reaction video with a face camera? The camera goes on top and the "
+            "game below, filling the screen. Captions are translated into English. Options "
+            "changes the picture layout and caption language.",
+            "Want to change one? Open it in the Clip Editor (Edit Short) to trim, change the "
+            "layout or captions and export again.",
             "Prefer to choose the moments yourself? Tick Review the picks before rendering; "
             "the studio lists what it would make and renders nothing until you run it again.",
         ]
@@ -75,9 +79,10 @@ with st.expander("4. Edit a Short"):
     st.markdown(
         f"Open a suggestion with Edit as a Short. Length must be {MIN_CLIP_S:.0f} to "
         f"{MAX_CLIP_S:.0f} seconds. **Framing** has a crop slider and *Auto-frame*. "
-        "Auto-frame looks at frames across the clip, picks the busiest part of the picture "
-        "and, if it shifts, pans slowly with it (no jumps, a hard cut may reposition at "
-        "once). It does not recognise faces or people, so check the crop guide. "
+        "Auto-frame looks at frames across the clip. With the face model installed "
+        "(`iftyedits models download yunet`) it follows faces; otherwise it picks the "
+        "busiest part of the picture. It pans slowly and jumps only at scene cuts. It "
+        "never identifies anyone and can miss, so check the crop guide. "
         "The mode shown above the slider tells you whether the crop is *Auto-follow* or "
         "*Manual*: moving the slider or the trim by hand switches to manual, and automatic "
         "production never overrides a crop you set. **Captions** has presets (Clean creator, "
@@ -91,6 +96,17 @@ with st.expander("5. Export and find your files"):
         "Existing files are never overwritten; a new version gets a new name."
     )
     st.code(f"{settings.exports_dir}/shorts/<video-name>-v<id>/", language="text")
+
+with st.expander("6. Upload and see how it performs (optional)"):
+    st.markdown(
+        "With YouTube connected (Settings), **Upload** shows one screen per Short: title, "
+        "description, your own or a made thumbnail, made for kids, visibility, and the exact "
+        "details. Pressing **Approve and upload** also confirms that you watched the video and "
+        "may use its source. It is sent as Private unless you choose Unlisted or Public. "
+        "Clip Editor > Upload package has the rights record and safety review. "
+        "**Analytics** then shows views and likes when you press Refresh numbers, and watch "
+        "time if you allow detailed analytics. It only reads from YouTube."
+    )
 
 with st.expander("What the scores mean"):
     st.markdown(
@@ -117,7 +133,8 @@ st.markdown(
     "- **Formats:** " + ", ".join(settings.video_extensions) + "\n"
     "- **Needs:** FFmpeg and FFprobe installed (`uv run iftyedits check` verifies them).\n"
     "- **Your data:** videos, database and exports stay under "
-    f"`{settings.data_dir}`. Nothing is uploaded anywhere by this app.\n"
+    f"`{settings.data_dir}`. Nothing is uploaded unless you approve that upload yourself "
+    "(optional AI writing may send transcript text to the provider you set up).\n"
     "- **Rights:** you are responsible for having permission to reuse a video; the "
     "studio cannot judge copyright, fair use or platform rules.\n"
     "- **Common problems:** *no worker running* means start `uv run iftyedits worker` "

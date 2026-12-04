@@ -14,12 +14,12 @@ Update after every completed milestone.
 | 3A Vertical reframing | COMPLETE locally (branch `feat/phase-2-clip-intelligence`) |
 | 3B Captions | COMPLETE locally |
 | 3C Editor and preview | COMPLETE locally |
-| 5 Export and batch | PARTIAL: single Short export done in Phase 3; batch and metadata remain |
-| 4 SEO metadata | NOT STARTED |
-| 6 Safety review | NOT STARTED |
-| 7 YouTube integration | NOT STARTED |
-| 8 Analytics | NOT STARTED |
-| 9 Release readiness | NOT STARTED |
+| 4 SEO metadata | IN PROGRESS (built with Phase 6; manual and optional AI drafting; AI not tried against a real model) |
+| 5 Export and batch | IN PROGRESS (single, one-click and favourites batch export built and tested locally; awaiting review and merge) |
+| 6 Safety review | IN PROGRESS (rights, advisory review and checklist built; real AI provider not tried; awaiting review) |
+| 7 YouTube integration | IN PROGRESS (built and tested against a local stub; real sign-in and channel read worked; no real upload) |
+| 8 Analytics | IN PROGRESS (built and tested against a local stub; not verified with real Google) |
+| 9 Release readiness | IN PROGRESS (release checklist written; real-media validation open) |
 
 ---
 
@@ -835,3 +835,314 @@ ran on self-made speech with the source unchanged; missing FFmpeg, missing model
 corrupt media were refused with clear messages; OSV reported no known vulnerabilities for the 68
 locked packages. Real Google: sign-in, channel read and token refresh worked; no upload yet.
 Added `docs/RELEASE_CHECKLIST.md` and corrected worker hints in the UI. Open items are listed there.
+
+## Face-aware cropping (2026-11-27, branch `feat/face-framing`)
+
+The crop now follows faces when the YuNet model is installed (`iftyedits models download yunet`),
+jumps at scene cuts and falls back to picture detail when a clip shows few faces (D36). The model
+(227 KB, MIT) was downloaded with the owner's approval and matched its pinned SHA-256.
+
+Verified on this Mac: full suite with FFmpeg 1328 passed, 1 skipped; Ruff, format and mypy clean;
+**Auto-frame** ran in the browser on scratch data. Real-media check on one 15-minute gameplay
+commentary video (scratch copy, `small` model): five Shorts exported in about 14 minutes while
+the machine was heavily loaded by other work. Face framing applied to two of the five and kept
+people in frame noticeably better on sampled frames; the other three showed too few faces and kept
+detail framing. Existing Shorts keep their crop until **Auto-frame** is pressed.
+
+Not verified: podcast, webcam, sports, slides, noisy and non-English footage; speaker switching in
+a two-person shot. Not built: speaker detection, split-screen layouts, analytics (Phase 8, left
+out of this round by the owner). The macOS CI failure on the Phase 7 pull request (two editor
+page tests needed `ffprobe`) was fixed on that branch on 2026-11-27.
+
+## Simpler interface and analytics (2026-11-27, branch `feat/face-framing`)
+
+**Interface.** Everyday pages come first in the sidebar, housekeeping sits under **More**, and
+details (workflow tracker, paths, filters, technical stream data) are folded into expanders.
+
+**Analytics (Phase 8, D37).** New Analytics page and `iftyedits analytics` command; migration
+`0011_analytics`; optional second Google permission for watch time and retention. Tests use a local
+stub of Google's endpoints. Real Google analytics has not been tried: it needs the YouTube
+Analytics API enabled and the owner's consent. Traffic sources and ranking tuning are not built.
+
+Browser check on a scratch copy with the local Google stub (2026-11-27): all nine pages loaded
+with no error boxes; at 375 px the Dashboard, Clip Editor, Finished Shorts and Analytics pages
+did not scroll sideways; connect, follow a video, refresh, allow detailed analytics and refresh
+again worked. The only console errors seen were 404s for Streamlit's `/<page>/_stcore/*` probes
+on deep links, after which the root addresses answered. Two layout faults were fixed: the
+details label overflowing Finished Shorts cards and a full-width video preview in the editor.
+
+Real library: one GTA 6 Short (project 3) was re-framed with hand-set keyframes per scene,
+lightly brightened, loudness-normalised and exported (render 9). Nothing was uploaded; the
+rights record, checklist, audience and approval remain the owner's to complete. The automatic
+face framing gave a good first position for that clip, but it missed two scene changes that have
+no stored scene cut, so the keyframes were corrected by hand.
+
+## Interface polish, batch export and traffic sources (2026-11-27, branch `feat/ui-polish`)
+
+**Interface (D38).** Dashboard shows running work with progress bars. Videos are named by title
+instead of file name or id. Finished Shorts shows one card per Short with a picture, opens the
+preview over the page and keeps older versions behind a switch. Review candidates opens on a video
+that has a transcript and can start a missing transcription itself. The upload package says which
+tab to open next. Streamlit's Deploy button is hidden.
+
+**Batch export.** **Export favourites** queues one export per favourite clip; one failure does not
+stop the others.
+
+**Traffic sources.** With detailed analytics allowed, a refresh also stores where views came from
+(migration `0012_traffic_sources`).
+
+Verified on this Mac: full suite with FFmpeg 1395 passed, 1 skipped; Ruff, format and mypy clean.
+Browser check on scratch data with seeded analytics: the main screens worked, and at 375 px no
+page scrolled sideways or showed an error box. Not verified: real Google analytics or traffic
+sources, a real upload, a real AI model. Not built: ranking tuning from performance data and
+speaker detection.
+
+Applied to the owner's checkout on 2026-11-28 with the queue idle; database backed up to
+`data/db/backups/` and migrated to version 12.
+
+## Hindi captions and caption style (2026-11-28)
+
+**Fault.** Hindi captions rendered as empty boxes on the three Shorts exported from a Hindi video.
+
+**Fix (D39).** Devanagari text uses a Devanagari system font and Raqm shaping. FriBiDi 1.0.18 was
+installed with Homebrew (owner approved); `iftyedits` restarts itself once so Python can load it.
+Without it, captioned Hindi renders are refused with instructions.
+
+**Second fault found.** One-click production lost the chosen caption style whenever automatic
+framing saved the crop. Fixed with a regression test.
+
+The three Shorts were exported again in the chosen Boxed style; one frame of each shows correct
+Hindi letters. Earlier exports were kept. Full suite with FFmpeg and shaping: 1405 passed, 1
+skipped. Not verified: the caption wording (speech recognition with `small` makes mistakes, so
+proofread before upload), other Indic scripts (still not supported) and right-to-left word order.
+
+## Roman captions for Hindi and Urdu (2026-11-28)
+
+The owner asked for English letters only. Hindi and Urdu speech is now shown in Roman letters
+(D40). The three Shorts were exported again; their caption text has no Hindi or Urdu characters,
+and one frame of each was checked. Full suite with FFmpeg and shaping: 1422 passed, 1 skipped.
+Not done: better recognition. The `small` model mishears many words in this video; a larger or
+Hinglish model needs the owner's approval to download. Urdu detection was tested with a fake
+engine only.
+
+### `large-v3-turbo` trial (2026-11-28)
+
+Downloaded with the owner's approval and verified. The full 29.5-minute video transcribed in about
+20 minutes. Compared on the three Short ranges: some sentences read better, but it found about half
+the words in two clips, kept one caption on screen for 17 seconds and invented a few foreign
+characters. Other settings on those ranges did not give a clearly better result. The `small`
+transcript was made current again and the Shorts exported from it; the turbo transcript is kept
+(Transcripts, **Version**). Added: removal of broken and non-Latin characters from Hindi
+transcripts. Full suite before the last line-wrap change: 1424 passed, 1 skipped.
+
+## Caption freeze fix and clean install (2026-11-28)
+
+A word reported as very long can no longer keep a caption on screen past 6.5 seconds. Full suite
+with FFmpeg and shaping: 1425 passed, 1 skipped. A fresh clone of commit `4bce302` installed with
+`uv sync --locked` and passed `iftyedits check` (schema 12). Still open: owner-approved real upload,
+real Google analytics, a real AI provider run, real-media review, better Hindi recognition, merge of
+the pull requests.
+
+## One-screen upload (2026-11-28)
+
+Added the **Upload** page, **Upload to YouTube** on gallery cards, drafted upload text and
+`approve_shown` (D41). Checkbox sentences now wrap instead of being cut off. Checked in a browser
+against a local stub of Google on scratch data: one approval, worker upload, shown as private;
+375 px without sideways scrolling. **Not verified with real Google**: no real upload was made.
+
+## Whole-picture layout (2026-11-28)
+
+Fixed Shorts of gaming videos showing only the creator's face (D42): new *whole picture* layout in
+rendering, one-click production, Clip Editor and `produce --layout`. Full suite with FFmpeg and
+shaping: 1526 passed, 1 skipped; Ruff, format and mypy clean. On the real GTA video the face camera
+box was found for all three Shorts and they were exported again; earlier exports are kept. Not
+verified: other creators' layouts, a camera that moves or changes size during a clip.
+
+## Split layout and English captions (2026-11-28)
+
+After owner feedback on D42 (D43): face camera on top and game below filling the screen, camera
+shown once; local English translation for captions, in one-click production, the Clip Editor and
+`produce --caption-language`. The three GTA Shorts were exported again; earlier exports are kept.
+Translation quality was only read on those three clips and contains mistakes. Not verified: other
+creators' layouts, a camera that moves during a clip.
+
+## Enlarged face camera kept out of the game panel (2026-11-28)
+
+Fixed the strip of the face camera at the right edge of the game panel when the camera is enlarged
+(D44). Full suite with FFmpeg and shaping: 1716 passed, 1 skipped; Ruff, format and mypy clean.
+The three GTA Shorts were exported again; they decode without errors and frames sampled three
+times per second showed no camera in the game panel. Earlier exports are kept. Not verified: other
+creators' layouts, a camera that moves to another place.
+
+## IftyClips: long streams, Claude, simpler screens (2026-11-28)
+
+Added best-parts download for long videos (D45), Claude ranking, subtitles and upload text (D46),
+and the Home page, four-page sidebar and YouTube-like Upload page (D47). Full suite with FFmpeg and
+shaping: 1755 passed, 1 skipped; Ruff, format and mypy clean. Home, Upload and the sidebar were
+checked in a browser at desktop width, Home and the sidebar at 375 px. **Not verified:** the real
+Claude API (no key), a real section download and join from YouTube, and a real upload.
+
+## Free Gemini option (2026-11-28)
+
+Gemini can be connected through `.env` (D48). **Not verified** against Google's live service.
+A live trial on sample text succeeded with `gemini-3.6-flash` (D49). Not tried on a real video.
+
+## Toast errors and option previews (2026-11-28)
+
+Errors are now notifications and Home previews layouts and subtitle styles (D50). Checked in a
+browser at desktop width and 375 px. The first real best-parts download of a long stream was seen
+running; its result was not checked yet.
+
+## Delete videos and Shorts (2026-11-28)
+
+Videos (some, all, or chosen by link) and single Shorts can be moved to the Trash from Home and My
+Shorts (D51). Checked in a browser on a throwaway library, at desktop width (a video by link) and
+375 px (one Short); deletion was not run on the real library.
+
+## Build-up, speaker camera, shorter editor, coloured toasts (2026-11-28)
+
+Clips get a build-up and a complete ending and stronger upload text (D52). The talking person's
+camera goes on top with the whole game beside it underneath, and Automatic is the default view
+(D53). The editor is shorter and toasts are coloured by kind (D54). `IftyClips.command` starts the
+app with a double-click.
+
+Face search and speaker choice were run on the 14 clips of one real two-streamer video: the main
+streamer was chosen in 13, and the one clip with a moving camera shows the whole picture. Editor,
+Upload page and a red toast were checked in a browser on the real library. Full suite with FFmpeg:
+1722 passed, 1 skipped (fewer than before because the split position setting and its test cases were removed); Ruff, format and mypy clean. **Not verified:** the new prompts and scene request against a real model, a new real
+production end to end, other videos' camera layouts, and a real upload.
+
+## Chosen moments, no second download, better picks (2026-11-28)
+
+Home takes moments by time or by words said, for a new link or a stored video; a failed download
+continues; a busy AI is asked again and a run without AI picks says so (D55).
+
+Full suite with FFmpeg: 1776 passed, 1 skipped; Ruff, format and mypy clean. In a browser on the
+real library, searching "mandy sink" listed the scenes with YouTube times, **Use** filled them and
+a missing permission tick was refused. The same request was rendered by the real worker on a copy
+of the library with AI off: one 90 s 1080x1920 Short with speaker, game and captions.
+**Not verified:** fetching a section or resuming a download from real YouTube, the waits against
+the real AI service, the replay graph on a real video, and the moment box's final button on the
+real library.
+
+## Fallback AI models (2026-11-29)
+
+The free daily limit of `gemini-3.6-flash` (20 requests) had stopped AI upload text. Fallback
+models and a reset-time message were added (D56).
+
+Full suite with FFmpeg: 1793 passed, 1 skipped; Ruff, format and mypy clean. Against the real service the used-up model was passed over and `gemini-3.5-flash-lite` wrote
+upload text for 7 Shorts. **Not verified:** the daily limits of the two lite models, the second
+fallback, and the quality of the lite text (not reviewed by the owner).
+
+## A different view for part of a Short (2026-11-29)
+
+The Short editor can show a chosen stretch with another left-to-right position or as the whole
+picture (D57).
+
+Full suite with FFmpeg: 1818 passed, 1 skipped; Ruff, format and mypy clean. Rendered frames matched the expected view for all three usual
+views on generated video. One 12-second render of a real video showed both kinds of change
+(VideoToolbox, no captions). Checked in a browser: adding and moving a change on the real
+library without saving. **Not verified:** the owner's own export of a changed Short.
+
+## Thumbnails with the upload (2026-11-29)
+
+The Upload page can make a thumbnail from a prompt, with suggestions, and send it with the upload
+(D58): a free design drawn on this computer, or a paid Gemini picture when an image key is set.
+Migration `0013`.
+
+Full suite with FFmpeg: 1876 passed, 1 skipped; Ruff, format and mypy clean. The image model and
+`thumbnails.set` were tested against local stand-ins only. **Not verified:** a paid Gemini picture
+(no key with billing), setting a thumbnail on the real channel (including whether it is verified),
+and the owner's judgement of the designs.
+
+## Live editor preview (2026-11-29)
+
+The owner reported that view changes did not show in the preview and that the preview video sat
+under the export. The preview now follows the edited stretch, has a heading naming the view, shows
+the yellow box for every cut view, comes first on a phone, and stays on screen when the controls
+are longer than it. **Preview video** is listed above **Your Short**, and an out-of-date video says
+so. Also fixed: opening the database from the app and the worker at once could report a failed
+migration ("duplicate column name") although it had been applied.
+
+Full suite with FFmpeg: 1879 passed, 1 skipped; Ruff, format and mypy clean. Checked in a browser on the real
+library without saving (desktop and 375 px). Sliders update on release, not while dragging.
+
+## Side-by-side videos and time frame slider (2026-11-29)
+
+The preview video and the exported Short are shown side by side, also on a narrow window. Each view
+change has a two-ended **Time frame** slider beside its seconds, and the preview shows the end that
+was moved.
+
+The live preview also has **Play video**: it renders a preview of the unsaved settings and a new
+one after each change, cancelling the one made for older settings. Fixed on the way: a model answer
+with every subtitle line empty was saved as the translation, so the video had no captions; it now
+falls back to the translation on this Mac, and such a saved file is translated again.
+
+Full suite with FFmpeg: 1885 passed, 1 skipped; Ruff, format and mypy clean. Checked in a browser on the real
+library without saving (desktop; side-by-side videos also at 375 px).
+
+## Shorter Upload page and own thumbnails (2026-11-29)
+
+The Upload page now asks only what YouTube asks; the rights questions and review boxes are replaced
+by one sentence beside **Approve and upload** (D59). An outdated export can be redone there. The
+thumbnail box takes the owner's own picture by file choice, drag or paste.
+
+Full suite with FFmpeg: 1899 passed, 1 skipped; Ruff, format and mypy clean. Checked in a browser
+on the real library: pasting a picture adds and selects it (the test picture was deleted
+afterwards), **Export it now** made a current export, and **Approve and upload** became available.
+It was not pressed; no real upload or thumbnail has been sent. Choosing a file through the upload
+button was tested only with Streamlit's test runner.
+
+## Public uploads (2026-11-29)
+
+The owner can choose **Public** for an upload; Private stays preselected (D60).
+
+Uploads can be limited to one channel with `IFTYEDITS_YOUTUBE_CHANNEL_ID` (D61): the first upload
+went to another channel than the owner's.
+
+Reconnecting or disconnecting now makes the Upload page read the channel again.
+
+Full suite with FFmpeg: 1906 passed, 1 skipped; Ruff, format and mypy clean. After the channel
+cache fix, one test was added and the 133 upload and YouTube tests passed. The channel block was
+seen working in the browser. No Public upload and no upload to the IftyEdits channel has been made:
+the sign-in still points to another channel.
+
+## No length limits and wider moment picking (2026-11-29)
+
+Length and size limits are off by default, long videos give up to 48 parts chosen from the replay
+graph and loudness, and the AI judges up to 120 moments in two requests (D62). Tested with fake
+downloaders and models only: no real long stream has been produced since this change.
+
+Full suite with FFmpeg: 1923 passed, 1 skipped and 1 failed, a test that expected a 99 h video to
+be refused by default. It now sets the limit, and one test checks the video is accepted without
+it. Its file and the highlight tests then passed (66); the full suite was not repeated.
+
+## Stricter picking, joined Shorts, reach and What to Clip (2026-11-29)
+
+Stricter AI scoring with a final round and a score floor; Shorts joined from several moments
+(D63). New Analytics tabs **Reach** and **Best upload time**, the previous page as **Videos**, a
+new **What to Clip** page and migration `0014_reach_research.sql` (D64).
+
+Reach, upload time and research are tested with a fake client only; no real YouTube refresh or
+search has been verified. Joining is tested with FFmpeg on generated media; no real AI picking run
+has been made since the change.
+
+## TikTok view on Upload (2026-11-29)
+
+The Upload page prepares a Short for posting on TikTok by hand (D65). Tested with Streamlit's test
+runner; no real TikTok post has been made.
+
+## Remote access with Tailscale (2026-12-04)
+
+Tailscale Serve gives the dashboard a private address (D66). Checked from the Mac: the page, health
+check, script files tried and the live connection answered through the private address, and a
+connection from another website's origin was refused. The built-in browser blocked the files, so
+the page was not seen rendered there. The owner reported that the address opens on their phone;
+making or uploading a Short from the phone has not been tried.
+
+## Gemini watching and scheduled publishing (2026-12-04)
+
+**Let Gemini watch this clip** (D67) and the **Schedule** page (D68), with migration
+`0015_schedule.sql`. Real check: `gemini-3.6-flash` watched two exported Shorts from the running app
+and the new text appeared on the Schedule page. The page read the real channel. Scheduling is
+tested against the local YouTube stub only: no real scheduled upload has been made.

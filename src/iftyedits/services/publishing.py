@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import sqlite3
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -22,7 +22,9 @@ from iftyedits.core import prompts
 from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
 from iftyedits.core import safety as sf
+from iftyedits.core import schedule as sc
 from iftyedits.core import usage as us
+from iftyedits.core import youtube as yt
 from iftyedits.core.errors import LlmError, LlmUnavailableError, PublishError
 from iftyedits.core.metadata import Metadata
 from iftyedits.core.protocols import TextModel
@@ -31,13 +33,16 @@ from iftyedits.storage.db import utc_now
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.publishing import PublishRepository, StoredMetadata, StoredReview
 from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRender, ShortRepository
+from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.storage.transcripts import TranscriptRepository
 from iftyedits.storage.video_urls import VideoUrlRepository
 from iftyedits.storage.videos import VideoRepository
 
 log = logging.getLogger(__name__)
 
-SETTING_KEYS = ("audience", "visibility")
+SETTING_KEYS = ("audience", "visibility", "category")
+METADATA_MAX_TOKENS = 8000
+"""Room for the answer and the model's thinking; the owner's output limit still applies."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,21 +126,26 @@ class PublishingService:
         language = ""
         if transcript is not None:
             language = transcript.language or ""
-            for seg in self.transcripts.segments(transcript.id, with_words=False):
-                if seg.end_s <= config.start_s or seg.start_s >= config.end_s:
-                    continue
-                text = config.text_overrides.get(seg.position, seg.text).strip()
-                if not text:
-                    continue
-                rel = max(0.0, seg.start_s - config.start_s)
-                lines.append(f"[{rel:6.1f}s] {text}")
-                plain.append(text)
+            segments = self.transcripts.segments(transcript.id, with_words=False)
+            before = 0.0
+            for piece in config.pieces:
+                for seg in segments:
+                    if seg.end_s <= piece.start_s or seg.start_s >= piece.end_s:
+                        continue
+                    text = piece.text_overrides.get(seg.position, seg.text).strip()
+                    if not text:
+                        continue
+                    rel = before + max(0.0, seg.start_s - piece.start_s)
+                    lines.append(f"[{rel:6.1f}s] {text}")
+                    plain.append(text)
+                before += piece.duration_s
         body = "\n".join(lines)
         limit = self.settings.llm_max_transcript_chars
         if len(body) > limit:
             body = body[:limit].rsplit("\n", 1)[0] + "\n[transcript cut for length]"
+        spans = [round(edge, 2) for part in config.then for edge in (part.start_s, part.end_s)]
         fingerprint = json.dumps(
-            [round(config.start_s, 2), round(config.end_s, 2), plain], ensure_ascii=False
+            [round(config.start_s, 2), round(config.end_s, 2), plain, *spans], ensure_ascii=False
         )
         url = self.urls.for_video(project.video_id)
         rights = self.repo.get_rights(project.video_id)
@@ -146,7 +156,7 @@ class PublishingService:
             project_id=project.id,
             video_id=project.video_id,
             start_s=config.start_s,
-            end_s=config.end_s,
+            end_s=config.start_s + config.total_s,
             transcript=body,
             plain_text=" ".join(plain),
             language=language,
@@ -201,10 +211,14 @@ class PublishingService:
             source_channel=ctx.source_channel,
             topic_hint=ctx.topic_hint,
             current=dict(keep) if keep else None,
+            channel=self.settings.channel_profile,
+            language=self.settings.metadata_language,
         )
         try:
             with us.feature_scope("metadata:" + "+".join(wanted)):
-                reply = self.model.complete(prompts.METADATA_SYSTEM, prompt, max_tokens=2048)
+                reply = self.model.complete(
+                    prompts.METADATA_SYSTEM, prompt, max_tokens=METADATA_MAX_TOKENS
+                )
             values, notes = md.parse_metadata(
                 reply,
                 wanted,
@@ -219,30 +233,69 @@ class PublishingService:
         notice = str(getattr(self.model, "notice", "") or "")
         if notice:
             notes = [*notes, notice]
+        done = self.save_generated(project_id, wanted, values, self.model.name, ctx.context_hash)
+        return GenerationResult(True, "Metadata saved.", tuple(notes), done)
+
+    def save_generated(
+        self,
+        project_id: int,
+        wanted: Sequence[str],
+        values: Mapping[str, object],
+        model: str,
+        context_hash: str,
+        *,
+        replace_title: bool = False,
+    ) -> tuple[str, ...]:
+        """Save AI-written fields and return the groups that arrived.
+
+        With ``replace_title`` the recommended title also replaces an earlier AI title. A title
+        the owner typed is never replaced.
+        """
+        existing = self.repo.get_metadata(project_id)
+        current = existing.metadata if existing else Metadata()
         updated = current.with_values(**values)
         provenance = dict(existing.provenance) if existing else {}
         for name in values:
             provenance[name] = "ai"
-        if "titles" in values and not updated.selected_title:
+        replaceable = not updated.selected_title or (
+            replace_title and provenance.get("selected_title") != "manual"
+        )
+        if "titles" in values and replaceable:
             updated = updated.with_values(selected_title=updated.recommended_title)
             provenance["selected_title"] = "ai"
-        elif "titles" in values:
-            # a regenerated list never overwrites a title the user already chose
-            pass
         self.repo.save_metadata(
             project_id,
             updated,
             provenance,
-            model=self.model.name,
-            context_hash=ctx.context_hash,
+            model=model,
+            context_hash=context_hash,
         )
-        done = tuple(g for g in wanted if any(n in values for n in md.GROUPS[g]))
-        return GenerationResult(True, "Metadata saved.", tuple(notes), done)
+        if "titles" in values:
+            self._drop_title_review_if_changed(project_id, dict(values))
+        return tuple(g for g in wanted if any(n in values for n in md.GROUPS[g]))
 
     def edit_metadata(self, project_id: int, **values: object) -> Metadata:
         """Save the owner's edits. Values are validated and marked as manual."""
         existing = self.repo.get_metadata(project_id)
         current = existing.metadata if existing else Metadata()
+        clean = self.clean_edits(project_id, values)
+        updated = replace(current, **clean)  # type: ignore[arg-type]
+        provenance = dict(existing.provenance) if existing else {}
+        for name in clean:
+            provenance[name] = "manual"
+        ctx = self.context(project_id)
+        self.repo.save_metadata(
+            project_id,
+            updated,
+            provenance,
+            model=existing.model if existing else "",
+            context_hash=existing.context_hash if existing else ctx.context_hash,
+        )
+        self._drop_title_review_if_changed(project_id, clean)
+        return updated
+
+    def clean_edits(self, project_id: int, values: Mapping[str, object]) -> dict[str, object]:
+        """The values exactly as :meth:`edit_metadata` would save them. Saves nothing."""
         clean: dict[str, object] = {}
         for name, raw in values.items():
             if name in ("hashtags", "hooks", "disclosure_notes", "tags", "search_phrases"):
@@ -272,20 +325,7 @@ class PublishingService:
                 clean[name] = md.clean_text(raw, 400)
             else:
                 raise PublishError(f"Unknown metadata field: {name}")
-        updated = replace(current, **clean)  # type: ignore[arg-type]
-        provenance = dict(existing.provenance) if existing else {}
-        for name in clean:
-            provenance[name] = "manual"
-        ctx = self.context(project_id)
-        self.repo.save_metadata(
-            project_id,
-            updated,
-            provenance,
-            model=existing.model if existing else "",
-            context_hash=existing.context_hash if existing else ctx.context_hash,
-        )
-        self._drop_title_review_if_changed(project_id, clean)
-        return updated
+        return clean
 
     def _drop_title_review_if_changed(self, project_id: int, changed: dict[str, object]) -> None:
         # Editing text after the owner ticked "reviewed" withdraws that tick.
@@ -454,7 +494,7 @@ class PublishingService:
                 source_title=url.title,
                 creator=url.uploader,
                 source_url=url.url,
-                source_id=url.source_key.split(":", 1)[-1],
+                source_id=url.source_key.split(":", 1)[-1].split("@", 1)[0],
             )
         if video is not None:
             return replace(
@@ -471,7 +511,17 @@ class PublishingService:
         """Validate and save rights. ``confirmed`` records the owner's own review date."""
         if self.videos.get(video_id) is None:
             raise PublishError("The source video is missing.")
-        cleaned = replace(
+        cleaned = self.clean_rights(rights, confirmed=confirmed)
+        problems = rt.validate_rights(cleaned)
+        if problems:
+            raise PublishError(" ".join(problems))
+        self.repo.save_rights(video_id, cleaned)
+        saved = self.repo.get_rights(video_id)
+        return saved if saved is not None else cleaned
+
+    def clean_rights(self, rights: Rights, *, confirmed: bool) -> Rights:
+        """The record exactly as :meth:`save_rights` would store it. Saves nothing."""
+        return replace(
             rights,
             source_title=md.clean_text(rights.source_title, 300),
             creator=md.clean_text(rights.creator, 200),
@@ -486,12 +536,6 @@ class PublishingService:
             user_confirmed=confirmed,
             reviewed_on=self.clock()[:10] if confirmed else "",
         )
-        problems = rt.validate_rights(cleaned)
-        if problems:
-            raise PublishError(" ".join(problems))
-        self.repo.save_rights(video_id, cleaned)
-        saved = self.repo.get_rights(video_id)
-        return saved if saved is not None else cleaned
 
     # ------------------------------------------------------------------ readiness
 
@@ -544,10 +588,26 @@ class PublishingService:
         checks, _, _ = self._readiness_row(project_id)
         self._save_readiness(project_id, checks=checks | {key} if value else checks - {key})
 
+    def set_thumbnail(self, project_id: int, name: str) -> None:
+        """Record which thumbnail goes with the upload; empty for none."""
+        self.project(project_id)
+        if name and thumbnail_path(self.settings, project_id, name) is None:
+            raise PublishError("That thumbnail is not available.")
+        _, settings, _ = self._readiness_row(project_id)
+        kept = {k: v for k, v in settings.items() if k != "thumbnail"}
+        self._save_readiness(project_id, settings={**kept, **({"thumbnail": name} if name else {})})
+
     def set_setting(self, project_id: int, key: str, value: str) -> None:
         """Record an upload setting the owner chose (audience, visibility)."""
-        allowed = {"audience": rd.AUDIENCES, "visibility": rd.VISIBILITIES}
-        if key not in allowed or value not in allowed[key]:
+        allowed = {
+            "audience": rd.AUDIENCES,
+            "visibility": rd.VISIBILITIES,
+            "category": yt.CATEGORIES,
+        }
+        if key == "publish_at":
+            if value and sc.parse_utc(value) is None:
+                raise PublishError("The publish time is not valid.")
+        elif key not in allowed or value not in allowed[key]:
             raise PublishError("That choice is not available.")
         self.project(project_id)
         _, settings, _ = self._readiness_row(project_id)
@@ -565,9 +625,10 @@ class PublishingService:
                 return render
         return None
 
-    def _export_checks(
+    def export_checks(
         self, project: ShortProject, render: ShortRender | None
     ) -> tuple[bool, bool, bool]:
+        """``(a finished export exists, its file is intact, it matches the clip settings)``."""
         if render is None:
             return False, False, False
         path = render.output_path
@@ -630,7 +691,7 @@ class PublishingService:
         rights = self.rights(project.video_id)
         checks, settings, ack = self._readiness_row(project_id)
         render = self.latest_export(project_id)
-        exists, file_ok, current = self._export_checks(project, render)
+        exists, file_ok, current = self.export_checks(project, render)
         stored = self.repo.get_readiness(project_id)
         confirmed = bool(stored and stored.confirmed_at)
         valid = bool(

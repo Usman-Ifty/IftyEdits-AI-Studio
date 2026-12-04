@@ -53,6 +53,11 @@ class Google:
         self.received = 0
         self.total = 0
         self.token_status = 200
+        self.videos: list[dict[str, object]] = []  # videos.list items
+        self.report: dict[str, object] = {}
+        self.report_status = 200
+        self.thumbnail_status = 200
+        self.traffic: dict[str, object] = {}
         google = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -85,6 +90,8 @@ class Google:
                     if form.get("grant_type") == ["authorization_code"]:
                         out["refresh_token"] = REFRESH
                     return self._send(200, json.dumps(out).encode())
+                if self.path.startswith("/upload/youtube/v3/thumbnails/set"):
+                    return self._send(google.thumbnail_status, b"{}")
                 if self.path.startswith("/upload/youtube/v3/videos"):
                     if google.start_status != 200:
                         return self._send(google.start_status, google.start_body)
@@ -100,6 +107,16 @@ class Google:
                 if self.path.startswith("/youtube/v3/channels"):
                     items = [google.channel] if google.channel else []
                     return self._send(200, json.dumps({"items": items}).encode())
+                parsed = urllib.parse.urlparse(self.path)
+                query = urllib.parse.parse_qs(parsed.query)
+                if parsed.path == "/youtube/v3/videos":
+                    wanted = query["id"][0].split(",")
+                    found = [v for v in google.videos if v["id"] in wanted]
+                    return self._send(200, json.dumps({"items": found}).encode())
+                if parsed.path == "/v2/reports":
+                    traffic = query["dimensions"][0] == "insightTrafficSourceType"
+                    reply = json.dumps(google.traffic if traffic else google.report).encode()
+                    return self._send(google.report_status, reply)
                 self._send(404)
 
             def do_PUT(self) -> None:
@@ -160,6 +177,7 @@ def make_client(
         chunk_bytes=chunk,
         api_base=f"{g.base}/youtube/v3",
         upload_base=f"{g.base}/upload/youtube/v3",
+        analytics_base=f"{g.base}/v2",
         sleep=lambda s: None,
     )
 
@@ -193,7 +211,7 @@ def test_valid_details_have_no_problems() -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"visibility": "public"},
+        {"visibility": "scheduled"},
         {"visibility": ""},
         {"title": ""},
         {"title": "x" * 101},
@@ -210,8 +228,10 @@ def test_invalid_details_are_refused(over: dict[str, object]) -> None:
     assert yt.validate(details(**over))
 
 
-def test_public_is_never_allowed_in_the_request_body() -> None:
-    assert "public" not in yt.ALLOWED_VISIBILITY
+def test_the_request_body_carries_the_approved_visibility() -> None:
+    assert yt.validate(details(visibility="public")) == []
+    public = yt.video_resource(details(visibility="public"))
+    assert public["status"] == {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
     body = yt.video_resource(details(visibility="unlisted", made_for_kids=True))
     assert body["status"] == {"privacyStatus": "unlisted", "selfDeclaredMadeForKids": True}
 
@@ -506,7 +526,7 @@ def test_prepare_shows_exact_details_and_sends_nothing(
     assert google.count("POST", "/upload") == 0 and google.count("PUT", "/session") == 0
 
 
-def test_public_visibility_cannot_reach_an_upload(
+def test_changing_to_public_voids_the_earlier_confirmation(
     settings: Settings,
     db_conn: sqlite3.Connection,
     ready: PublishingService,

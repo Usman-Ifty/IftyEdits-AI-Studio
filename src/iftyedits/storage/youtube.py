@@ -12,7 +12,8 @@ from iftyedits.storage.db import transaction, utc_now
 
 _COLUMNS = (
     "id, project_id, render_id, status, details, fingerprint, approved_at, started_at, "
-    "finished_at, bytes_sent, youtube_video_id, error_kind, error, job_id, created_at, updated_at"
+    "finished_at, bytes_sent, youtube_video_id, error_kind, error, job_id, created_at, updated_at, "
+    "thumbnail_note, schedule_note"
 )
 
 
@@ -36,6 +37,8 @@ class UploadRecord:
     job_id: int | None
     created_at: str
     updated_at: str
+    thumbnail_note: str | None = None
+    schedule_note: str | None = None
 
     @property
     def label(self) -> str:
@@ -68,6 +71,8 @@ def _record(row: sqlite3.Row) -> UploadRecord:
         job_id=row["job_id"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+        thumbnail_note=row["thumbnail_note"],
+        schedule_note=row["schedule_note"],
     )
 
 
@@ -170,6 +175,37 @@ class YouTubeRepository:
             "finished_at = ?, updated_at = ? WHERE id = ? AND status = 'uploading'",
             (video_id, now, now, upload_id),
         )
+
+    def note_thumbnail(self, upload_id: int, note: str) -> None:
+        """Record what happened to the upload's thumbnail."""
+        self.conn.execute(
+            "UPDATE youtube_uploads SET thumbnail_note = ?, updated_at = ? WHERE id = ?",
+            (note[:500], utc_now(), upload_id),
+        )
+
+    def note_schedule(self, upload_id: int, note: str) -> None:
+        """Record what YouTube said about the publish time."""
+        self.conn.execute(
+            "UPDATE youtube_uploads SET schedule_note = ?, updated_at = ? WHERE id = ?",
+            (note[:500], utc_now(), upload_id),
+        )
+
+    def waiting(self) -> int:
+        """Approved uploads that have not started."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM youtube_uploads WHERE status = 'approved'"
+        ).fetchone()
+        return int(row[0])
+
+    def scheduled(self) -> list[UploadRecord]:
+        """Approved, running or finished uploads that carry a publish time, soonest first."""
+        rows = self.conn.execute(
+            f"SELECT {_COLUMNS} FROM youtube_uploads "  # noqa: S608
+            "WHERE status IN ('approved', 'uploading', 'uploaded', 'failed') "
+            "AND approved_at IS NOT NULL AND json_extract(details, '$.publish_at') IS NOT NULL "
+            "ORDER BY json_extract(details, '$.publish_at'), id"
+        ).fetchall()
+        return [_record(r) for r in rows]
 
     def fail(self, upload_id: int, kind: str, message: str) -> None:
         """Any unfinished state -> failed, with a plain error."""

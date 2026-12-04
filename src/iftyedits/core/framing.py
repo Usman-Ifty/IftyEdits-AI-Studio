@@ -1,12 +1,11 @@
 """Choose where the 9:16 window sits in a wide frame (pure functions, no I/O).
 
-The picture is judged by *visual interest per column*: edges and detail, which is where
-faces, text, game action and slide content are. This is a plain heuristic. It does not
-recognise faces or people and it can be wrong, so the result is only ever a starting
-position the user can change, and an unclear picture falls back to the centre.
-
-The window position is one steady value for the whole clip, taken as the median over
-several sampled frames, so the picture never jumps between subjects.
+Two kinds of evidence are used. When a face detector is available, the window follows
+where faces are (:func:`face_position`); it only ever knows *where* a face is, never whose
+it is. Otherwise the picture is judged by *visual interest per column*: edges and detail,
+which is where text, game action and slide content are. Both can be wrong, so the result
+is only ever a starting position the user can change, and an unclear picture falls back to
+the centre. :func:`follow_subject` turns either kind of reading into a calm window path.
 """
 
 from __future__ import annotations
@@ -110,6 +109,255 @@ DWELL_READINGS = 2
 """Consecutive readings on the same side of the dead zone before the window starts to move."""
 
 
+MIN_FACE_HEIGHT = 0.08
+"""Faces shorter than this share of the frame height (a crowd, a poster) are ignored."""
+SWITCH_RATIO = 1.3
+"""Another face must be this much more prominent before the window leaves the current one."""
+GROUP_FIT = 0.9
+"""Faces are framed together when they span at most this share of the window."""
+
+
+@dataclass(frozen=True, slots=True)
+class FaceBox:
+    """A detected face as fractions (0..1) of the frame: a location, never an identity."""
+
+    x: float
+    y: float
+    width: float
+    height: float
+    score: float
+
+    @property
+    def center_x(self) -> float:
+        """Horizontal centre of the face."""
+        return self.x + self.width / 2
+
+    @property
+    def prominence(self) -> float:
+        """How much the face dominates the picture (size times detector score)."""
+        return self.width * self.height * self.score
+
+
+def face_position(
+    faces: Sequence[FaceBox], window_frac: float, previous: float | None = None
+) -> tuple[float, float] | None:
+    """``(window position, trust)`` that frames the faces, or ``None`` if there are none.
+
+    Faces that fit in one window are framed together. Otherwise the most prominent face
+    wins, but the face already in the window (``previous`` position) is kept unless another
+    is clearly more prominent, so two people do not make the picture swing back and forth.
+    """
+    usable = [f for f in faces if f.height >= MIN_FACE_HEIGHT and f.width > 0]
+    if not usable or not 0.0 < window_frac < 1.0:
+        return None
+    left = min(f.x for f in usable)
+    right = max(f.x + f.width for f in usable)
+    if right - left <= window_frac * GROUP_FIT:
+        centre = (left + right) / 2
+        trust = max(f.score for f in usable)
+    else:
+        main = max(usable, key=lambda f: (f.prominence, -f.x))
+        if previous is not None:
+            start = previous * (1.0 - window_frac)
+            inside = [f for f in usable if start <= f.center_x <= start + window_frac]
+            if inside:
+                current = max(inside, key=lambda f: (f.prominence, -f.x))
+                if main.prominence < current.prominence * SWITCH_RATIO:
+                    main = current
+        centre = main.center_x
+        trust = main.score
+    position = (centre - window_frac / 2) / (1.0 - window_frac)
+    return min(1.0, max(0.0, position)), min(1.0, max(0.0, trust))
+
+
+FACECAM_MIN_FACE = 0.04
+"""Smallest face (share of the frame height) that can belong to a face camera."""
+FACECAM_MAX_FACE = 0.28
+"""A taller face means the person is the picture, not an inset in it."""
+FACECAM_COVERAGE = 0.6
+"""Share of the sampled pictures in which the same small face must appear."""
+FACECAM_REACH = 0.09
+"""How far (share of the frame) that face may move between pictures."""
+FACECAM_MIN_READINGS = 4
+FACECAM_EDGE_X = 0.3
+FACECAM_EDGE_Y = 0.4
+FACECAM_SIDE = 0.32
+"""A face this far from the middle (share of the width) hugs a side of the picture: a camera
+placed there need not sit in a corner."""
+FACECAM_OUTRANKED = 2.0
+FACECAM_OUTRANKED_SHARE = 0.4
+"""A camera whose face is this much smaller than another face seen in this share of the
+pictures is not the main one: the main camera moved, so no camera is chosen."""
+PERSON_FACE = 0.2
+PERSON_SHARE = 0.5
+"""A face this tall (share of the frame) in this share of the pictures means a person is
+the picture."""
+SPEAKER_MARGIN = 1.1
+"""A smaller camera must move its mouth this much more than a larger one to be chosen."""
+SPEAKER_FLOOR = 0.005
+"""Less mouth movement than this is noise, not talking."""
+
+
+def facecam_faces(readings: Sequence[Sequence[FaceBox]]) -> list[FaceBox]:
+    """The typical face of every face camera the clip shows, the largest first.
+
+    A face camera is a small face that stays in the same corner or against the same side of
+    the picture in most of the sampled moments. A large face (someone talking to the camera)
+    or a face in the middle of the picture does not count. When a much larger face keeps
+    showing outside every camera found (the main camera moved), the clip has no usable one.
+    Only positions are compared; nobody is identified.
+    """
+    if len(readings) < FACECAM_MIN_READINGS:
+        return []
+    bigger = sum(1 for faces in readings if any(f.height > FACECAM_MAX_FACE for f in faces))
+    if bigger * 2 >= len(readings):
+        return []
+    left = [face for faces in readings for face in faces if _placed_like_a_camera(face)]
+    found: list[FaceBox] = []
+    while left:
+        best: list[FaceBox] = []
+        for anchor in left:
+            group: list[FaceBox] = []
+            for faces in readings:
+                near = [f for f in faces if f in left and _near(f, anchor)]
+                if near:
+                    group.append(max(near, key=lambda f: f.score))
+            if len(group) > len(best):
+                best = group
+        if len(best) < FACECAM_COVERAGE * len(readings):
+            break
+        typical = FaceBox(
+            statistics.median(f.x for f in best),
+            statistics.median(f.y for f in best),
+            statistics.median(f.width for f in best),
+            statistics.median(f.height for f in best),
+            statistics.median(f.score for f in best),
+        )
+        found.append(typical)
+        left = [f for f in left if f not in best and not _near(f, typical)]
+    found.sort(key=lambda f: -f.height)
+    return [] if found and _outranked(readings, found) else found
+
+
+def facecam_face(readings: Sequence[Sequence[FaceBox]]) -> FaceBox | None:
+    """The typical face of the largest face camera, or ``None`` if the clip shows none."""
+    found = facecam_faces(readings)
+    return found[0] if found else None
+
+
+def _placed_like_a_camera(face: FaceBox) -> bool:
+    if not FACECAM_MIN_FACE <= face.height <= FACECAM_MAX_FACE:
+        return False
+    across = abs(face.center_x - 0.5)
+    down = abs(face.y + face.height / 2 - 0.5)
+    corner = across >= 0.5 - FACECAM_EDGE_X and down >= 0.5 - FACECAM_EDGE_Y
+    return corner or across >= FACECAM_SIDE
+
+
+def _outranked(readings: Sequence[Sequence[FaceBox]], cameras: Sequence[FaceBox]) -> bool:
+    """True when a face far larger than the largest camera keeps showing somewhere else."""
+    limit = cameras[0].height * FACECAM_OUTRANKED
+    seen = sum(
+        1
+        for faces in readings
+        if any(f.height >= limit and not any(_near(f, c) for c in cameras) for f in faces)
+    )
+    return seen >= FACECAM_OUTRANKED_SHARE * len(readings)
+
+
+CAMERA_ABOVE = 0.7
+CAMERA_BELOW = 1.0
+"""How much of the camera is kept above and below the face, in face heights."""
+
+
+def camera_window(
+    box: tuple[float, float, float, float], face: FaceBox
+) -> tuple[float, float, float, float]:
+    """``box`` with its top and bottom drawn in around ``face``, so the head stays whole.
+
+    A camera without a clear border gets a tall box; cutting that to the panel would take
+    the top of the head off.
+    """
+    x, y, width, height = box
+    top = max(y, face.y - CAMERA_ABOVE * face.height)
+    bottom = min(y + height, face.y + (1 + CAMERA_BELOW) * face.height)
+    return x, round(top, 3), width, round(min(1.0 - round(top, 3), bottom - top), 3)
+
+
+def shows_person(readings: Sequence[Sequence[FaceBox]]) -> bool:
+    """True when a person is the picture: a large face in at least half of the moments."""
+    if not readings:
+        return False
+    seen = sum(1 for faces in readings if any(f.height >= PERSON_FACE for f in faces))
+    return seen >= PERSON_SHARE * len(readings)
+
+
+def choose_speaker(motions: Sequence[float]) -> int:
+    """Which camera's person is talking, given the mouth movement of each.
+
+    The cameras come largest first. A later one wins only by a clear margin, so a close
+    call (nobody talking, noise) keeps the main camera.
+    """
+    chosen = 0
+    for index, motion in enumerate(motions):
+        if motion >= SPEAKER_FLOOR and motion > motions[chosen] * SPEAKER_MARGIN:
+            chosen = index
+    return chosen
+
+
+FACECAM_GROWTH = 1.2
+"""A face this much taller than usual, and this much further from the camera's corner, means
+the camera was enlarged at that moment."""
+FACECAM_GROWN_SHIFT_RATIO = 1.15
+FACECAM_GROWN_SHIFT = 0.15
+"""Furthest (share of the frame) that face may be from its usual place."""
+
+
+def grown_faces(readings: Sequence[Sequence[FaceBox]], usual: FaceBox) -> list[tuple[int, FaceBox]]:
+    """``(picture index, face)`` for the moments the face camera is shown larger than usual.
+
+    A camera enlarged from its corner makes the face bigger and moves it away from that
+    corner. Leaning towards the camera only does the first, so it is not counted.
+    """
+    corner_x = 1.0 if usual.center_x > 0.5 else 0.0
+    corner_y = 1.0 if usual.y + usual.height / 2 > 0.5 else 0.0
+
+    def away(face: FaceBox) -> float:
+        return math.hypot(face.center_x - corner_x, face.y + face.height / 2 - corner_y)
+
+    found: list[tuple[int, FaceBox]] = []
+    for index, faces in enumerate(readings):
+        near = [
+            f
+            for f in faces
+            if f.height >= usual.height * FACECAM_GROWTH
+            and f.height <= FACECAM_MAX_FACE * FACECAM_GROWTH
+            and away(f) >= away(usual) * FACECAM_GROWN_SHIFT_RATIO
+            and abs(f.center_x - usual.center_x) <= FACECAM_GROWN_SHIFT
+            and abs(f.y + f.height / 2 - usual.y - usual.height / 2) <= FACECAM_GROWN_SHIFT
+        ]
+        if near:
+            found.append((index, max(near, key=lambda f: f.score)))
+    return found
+
+
+@dataclass(frozen=True, slots=True)
+class FaceCamera:
+    """A face camera found in a clip. Boxes are ``(x, y, width, height)`` frame fractions."""
+
+    box: tuple[float, float, float, float]
+    """Where the camera usually is."""
+    reach: tuple[float, float, float, float] | None = None
+    """Everything it covers when it is enlarged for a moment, if it ever is."""
+    side: tuple[float, float, float, float] | None = None
+    """Another person's camera, left out of the game picture when that costs little."""
+
+
+def _near(a: FaceBox, b: FaceBox) -> bool:
+    dy = (a.y + a.height / 2) - (b.y + b.height / 2)
+    return abs(a.center_x - b.center_x) <= FACECAM_REACH and abs(dy) <= FACECAM_REACH
+
+
 @dataclass(frozen=True, slots=True)
 class FramingObservation:
     """Where the subject was at one sampled moment (seconds from the clip start)."""
@@ -146,6 +394,7 @@ def follow_subject(
     dead_zone: float = DEAD_ZONE,
     max_speed: float = MAX_SPEED,
     min_weight: float = 0.05,
+    cut_jump: float = CUT_JUMP,
 ) -> CropPath:
     """Turn noisy per-moment subject positions into a calm window path.
 
@@ -180,7 +429,7 @@ def follow_subject(
     for obs, target in zip(usable, smooth, strict=True):
         t = min(max(obs.time_s, 0.0), duration_s)
         dt = max(0.0, t - last_t)
-        if obs.cut and abs(target - held) >= CUT_JUMP:
+        if obs.cut and abs(target - held) >= cut_jump:
             if t > last_t:
                 keys.append((round(max(last_t, t - 0.001), 3), round(held, 3)))
             held = target
@@ -215,7 +464,11 @@ def follow_subject(
 
 
 def _thin(keys: list[tuple[float, float]]) -> tuple[tuple[float, float], ...]:
-    """Drop repeated times and cap the keyframe count (keeps the first and last)."""
+    """Drop repeated times and cap the keyframe count (keeps the first and last).
+
+    Over the cap, the keyframe whose removal changes the path least goes first, so the
+    instant jumps at scene cuts survive.
+    """
     clean: list[tuple[float, float]] = []
     for t, p in keys:
         if clean and t <= clean[-1][0]:
@@ -225,10 +478,15 @@ def _thin(keys: list[tuple[float, float]]) -> tuple[tuple[float, float], ...]:
             clean[-1] = (t, p)
             continue
         clean.append((t, p))
-    if len(clean) > MAX_KEYFRAMES:
-        step = (len(clean) - 1) / (MAX_KEYFRAMES - 1)
-        clean = [clean[round(i * step)] for i in range(MAX_KEYFRAMES)]
+    while len(clean) > MAX_KEYFRAMES:
+        del clean[min(range(1, len(clean) - 1), key=lambda i: _removal_error(clean, i))]
     return tuple(clean)
+
+
+def _removal_error(keys: Sequence[tuple[float, float]], index: int) -> float:
+    """How far the path moves at ``index`` if that keyframe is removed."""
+    (t0, p0), (t, p), (t1, p1) = keys[index - 1], keys[index], keys[index + 1]
+    return abs(p - (p0 + (p1 - p0) * (t - t0) / (t1 - t0)))
 
 
 def position_at(path: Sequence[tuple[float, float]], t: float) -> float:

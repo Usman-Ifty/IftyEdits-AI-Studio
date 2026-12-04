@@ -30,7 +30,6 @@ DESCRIPTION_MAX = 5000
 TAG_MAX = 60
 TAGS_TOTAL_MAX = 500
 HASHTAG_MAX = 40
-HASHTAGS_RECOMMENDED = 5
 HASHTAGS_LIMIT = 15
 MAX_TITLES = 7
 MIN_TITLES = 3
@@ -302,8 +301,6 @@ def description_issues(
     count = len(set(re.findall(r"#\w+", text))) or len(tuple(hashtags))
     if count > HASHTAGS_LIMIT:
         warnings.append("YouTube ignores all hashtags when a video has more than 15.")
-    elif count > HASHTAGS_RECOMMENDED:
-        warnings.append("Three to five hashtags is usually enough.")
     return errors, warnings
 
 
@@ -442,7 +439,7 @@ def parse_metadata(
 
     if "hashtags" in wanted:
         raw = data.get("hashtags")
-        tags = clean_hashtags(raw if isinstance(raw, list) else [], HASHTAGS_RECOMMENDED + 3)
+        tags = clean_hashtags(raw if isinstance(raw, list) else [])
         if tags:
             values["hashtags"] = tags
         else:

@@ -16,7 +16,7 @@ from iftyedits.storage.originals import is_within
 from iftyedits.storage.processing import ProcessingRepository
 from iftyedits.storage.transcripts import TranscriptRepository
 from iftyedits.storage.videos import VideoRepository
-from iftyedits.ui import chrome
+from iftyedits.ui import chrome, notify
 from iftyedits.ui.formatting import (
     artifact_row,
     clips_cell,
@@ -48,7 +48,8 @@ with closing(open_database(settings.db_path)) as conn:
 
 if not videos:
     st.info(
-        "No videos yet. Open **Create Shorts** to paste a YouTube link or add a local file, "
+        "No videos yet. Open **Import** (Show all tools) to paste a YouTube link or add a "
+        "local file, "
         "or **Guides & Help** for a short walkthrough."
     )
     chrome.halt()
@@ -65,6 +66,22 @@ st.dataframe(
     ],
     hide_index=True,
     width="stretch",
+    column_order=(
+        "File",
+        "Duration",
+        "Transcript",
+        "Clips",
+        "Audio",
+        "Proxy",
+        "Thumbnail",
+        "Resolution",
+        "Size",
+        "Status",
+        "Sources",
+        "Imported (UTC)",
+        "SHA-256",
+        "ID",
+    ),
 )
 
 labels = {f"#{v.id}  {v.original_filename}": v for v in videos}
@@ -78,7 +95,7 @@ col2.metric("Size", human_size(video.size_bytes))
 col3.metric("Container", (video.format_name or "-").split(",")[0])
 col4.metric("Status", video.status.value)
 if video.probe_error:
-    st.error(f"Probe failed: {video.probe_error}")
+    notify.error_once(f"Probe failed: {video.probe_error}")
 current_transcript = transcripts.get(video.id)
 if current_transcript is not None:
     st.caption(
@@ -146,7 +163,7 @@ def media_panel(video: Video) -> None:
             disabled=active is not None,
             help="Extract 16 kHz audio, make a 720p proxy and a thumbnail. "
             "Valid existing outputs are reused.",
-            type="primary",
+            type="primary" if remaining else "secondary",
         )
         rebuild = b2.button(
             "Regenerate all",
@@ -158,6 +175,7 @@ def media_panel(video: Video) -> None:
             "Produce Shorts",
             key=f"produce-{video.id}",
             disabled=active is not None,
+            type="secondary" if remaining else "primary",
             help="Prepare, transcribe, analyze and export the best clips as separate "
             "1080x1920 MP4 files, in one job. Finished steps are reused.",
         )
@@ -191,38 +209,39 @@ def media_panel(video: Video) -> None:
         )
         for stage in stages:
             if stage.status is StageStatus.FAILED and stage.error:
-                st.error(f"{stage.stage.value}: {stage.error}")
+                notify.error_once(f"{stage.stage.value}: {stage.error}")
     else:
         st.caption("This video has not been prepared yet.")
 
-    st.markdown("**Generated files**")
-    if artifacts:
-        st.dataframe([artifact_row(a) for a in artifacts], hide_index=True, width="stretch")
-        st.caption(f"Stored under {settings.derived_dir}")
-    else:
-        st.caption("None yet.")
+    with st.expander("Generated files"):
+        if artifacts:
+            st.dataframe([artifact_row(a) for a in artifacts], hide_index=True, width="stretch")
+            st.caption(f"Stored under {settings.derived_dir}")
+        else:
+            st.caption("None yet.")
 
 
 media_panel(video)
 
-st.markdown("**Streams**")
-st.dataframe([stream_row(s) for s in streams[video.id]], hide_index=True, width="stretch")
+with st.expander("Technical details (streams, integrity, source)"):
+    st.markdown("**Streams**")
+    st.dataframe([stream_row(s) for s in streams[video.id]], hide_index=True, width="stretch")
 
-st.markdown("**Integrity**")
-st.code(
-    f"SHA-256  {video.sha256}\nvault    {settings.originals_dir / video.vault_relpath}",
-    language="text",
-    wrap_lines=True,
-)
-
-st.markdown("**Imported from**")
-if len(sources[video.id]) > 1:
-    st.info(
-        f"Identical content was imported from {len(sources[video.id])} locations. "
-        "It is stored once in the vault."
+    st.markdown("**Integrity**")
+    st.code(
+        f"SHA-256  {video.sha256}\nvault    {settings.originals_dir / video.vault_relpath}",
+        language="text",
+        wrap_lines=True,
     )
-if sources[video.id]:
-    for source in sources[video.id]:
-        st.text(f"{source.source_path}   ({source.imported_at[:19].replace('T', ' ')} UTC)")
-else:
-    st.caption("Recovered by reconcile; original location unknown.")
+
+    st.markdown("**Imported from**")
+    if len(sources[video.id]) > 1:
+        st.info(
+            f"Identical content was imported from {len(sources[video.id])} locations. "
+            "It is stored once in the vault."
+        )
+    if sources[video.id]:
+        for source in sources[video.id]:
+            st.text(f"{source.source_path}   ({source.imported_at[:19].replace('T', ' ')} UTC)")
+    else:
+        st.caption("Recovered by reconcile; original location unknown.")

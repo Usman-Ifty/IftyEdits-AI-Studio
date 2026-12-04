@@ -90,6 +90,10 @@ class ModelDownloadError(IftyEditsError):
     """A speech model could not be downloaded or failed verification."""
 
 
+class FaceDetectionError(IftyEditsError):
+    """The face model could not be loaded or could not read a picture."""
+
+
 class ClipAnalysisError(IftyEditsError):
     """Clip intelligence could not run for a video. The message says why and what to do."""
 
@@ -110,6 +114,10 @@ class SourceDownloadError(IftyEditsError):
     """A video could not be fetched from a URL. The message says why and what to do."""
 
 
+class ThumbnailError(IftyEditsError):
+    """A thumbnail could not be made or used."""
+
+
 class LlmError(IftyEditsError):
     """The configured language model could not produce a usable answer."""
 
@@ -120,6 +128,18 @@ class LlmUnavailableError(LlmError):
 
 class LlmRateLimitError(LlmError):
     """The language model endpoint asked us to slow down."""
+
+
+class LlmQuotaError(LlmRateLimitError):
+    """The service's daily allowance is used up, so waiting a few minutes cannot help."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+
+
+class LlmBusyError(LlmError):
+    """The language model service has a problem of its own for the moment."""
 
 
 class LlmBudgetError(LlmError):
@@ -164,3 +184,11 @@ class YouTubeUploadError(YouTubeError):
 
 class UploadNotApprovedError(YouTubeError):
     """An upload was attempted without a valid, current approval of the exact details."""
+
+
+class AnalyticsError(IftyEditsError):
+    """Performance numbers could not be added or fetched. The message says why."""
+
+
+class DeletionError(IftyEditsError):
+    """A chosen video or Short could not be deleted; nothing was changed."""

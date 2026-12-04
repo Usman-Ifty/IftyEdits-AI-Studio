@@ -51,6 +51,17 @@ class VideoUrlRepository:
         ).fetchone()
         return _record(row) if row else None
 
+    def family(self, source_key: str) -> list[VideoUrlRecord]:
+        """The stored originals of one link: the video itself, then separately fetched
+        sections of it (keys like ``youtube:<id>@<start>-<end>``)."""
+        rows = self.conn.execute(
+            f"SELECT {_COLUMNS} FROM video_urls "  # noqa: S608 - constant columns
+            "WHERE (source_key = ? OR substr(source_key, 1, ?) = ?) AND video_id IS NOT NULL "
+            "ORDER BY source_key != ?, id",
+            (source_key, len(source_key) + 1, f"{source_key}@", source_key),
+        ).fetchall()
+        return [_record(row) for row in rows]
+
     def for_video(self, video_id: int) -> VideoUrlRecord | None:
         """The link a stored original came from, or None for local imports."""
         row = self.conn.execute(

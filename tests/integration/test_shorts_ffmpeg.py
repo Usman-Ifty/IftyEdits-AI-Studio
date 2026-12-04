@@ -4,22 +4,36 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+import wave
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageChops, ImageStat
 
 from iftyedits.adapters.ffmpeg import FFmpeg
 from iftyedits.adapters.ffprobe import FFprobe
+from iftyedits.adapters.short_render import extract_frame, framed_still
 from iftyedits.config import Settings
 from iftyedits.core.errors import (
     ExternalToolError,
     InsufficientSpaceError,
     JobCancelledError,
     ShortConfigError,
+    ShortRenderError,
 )
-from iftyedits.core.models import JobStatus, Video
-from iftyedits.core.shorts import AudioSettings, PolishSettings, ShortConfig
+from iftyedits.core.framing import FaceBox
+from iftyedits.core.models import JobStatus, TranscriptSegment, Video
+from iftyedits.core.shorts import (
+    AudioSettings,
+    CaptionStyle,
+    PolishSettings,
+    ShortConfig,
+    ViewChange,
+    apply_layout,
+    compute_crop,
+)
 from iftyedits.pipeline.jobs import RENDER_SHORT, JobQueue
 from iftyedits.pipeline.worker import Worker
 from iftyedits.services.ingest import IngestService, build_vault
@@ -365,6 +379,28 @@ def test_suggest_path_returns_a_bounded_path_or_falls_back(make_short: Setup) ->
     assert portrait.suggest_path(pid).method == "none"
 
 
+class _RightSideFace:
+    """Stands in for the model: one face on the right of every picture."""
+
+    def detect(self, image: Path) -> list[FaceBox]:
+        return [FaceBox(0.75, 0.2, 0.1, 0.25, 0.9)]
+
+
+def test_suggest_path_frames_a_detected_face_and_exports(make_short: Setup, ffmpeg: str) -> None:
+    service, project = make_short("land.mp4")
+    service.faces = _RightSideFace()
+    path = service.suggest_path(project)
+    assert path.method == "steady"
+    assert "faces" in path.note
+    assert path.keyframes[0][1] > 0.8
+    config = service.project(project).config
+    service.save_config(project, replace(config, crop_position=path.keyframes[0][1]))
+    out = _run(service, project=project)
+    props = _probe(out)
+    assert (props["w"], props["h"]) == (1080, 1920)
+    _decode(ffmpeg, out)
+
+
 def test_low_disk_space_fails_cleanly_before_encoding(
     make_short: Setup, settings: Settings
 ) -> None:
@@ -417,3 +453,194 @@ def test_repeated_export_reuses_the_finished_file(
     files = list((settings.exports_dir / "shorts").rglob("*.mp4"))
     assert files == [one]
     _decode(ffmpeg, one)
+
+
+@pytest.mark.parametrize(("layout", "facecam"), [("full", None), ("split", (0.7, 0.0, 0.3, 0.35))])
+def test_layout_export_matches_the_preview(
+    make_short: Setup,
+    tmp_path: Path,
+    layout: str,
+    facecam: tuple[float, float, float, float] | None,
+) -> None:
+    """The finished file is laid out as the editor previews it."""
+    service, project = make_short("land.mp4")
+    config = replace(service.project(project).config, captions=CaptionStyle(enabled=False))
+    service.save_config(project, apply_layout(config, layout, facecam))
+    output = _run(service)
+    assert _probe(output)["w"] == 1080 and _probe(output)["h"] == 1920
+    tool = FFmpeg(service.settings.ffmpeg_path, 60, encoder="libx264")
+    video = service.videos.get(service.project(project).video_id)
+    assert video is not None
+    source = extract_frame(tool, service.original_path(video), 5.0, tmp_path / "source.png")
+    made = extract_frame(tool, output, 3.0, tmp_path / "made.png")
+    expected = framed_still(
+        Image.open(source),
+        compute_crop(1280, 720),
+        None,
+        CaptionStyle(enabled=False),
+        out_height=1920,
+        layout=layout,
+        facecam=facecam,
+    )
+    difference = ImageChops.difference(Image.open(made).convert("RGB"), expected)
+    assert max(ImageStat.Stat(difference).mean) < 12
+
+
+class _Translator:
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, str | None]] = []
+
+    def translate(
+        self, audio: Path, language: str | None, *, cancel: object = None
+    ) -> list[TranscriptSegment]:
+        with wave.open(str(audio), "rb") as handle:
+            assert (handle.getframerate(), handle.getnchannels()) == (16000, 1)
+            self.calls.append((handle.getnframes() / 16000, language))
+        return [
+            TranscriptSegment(0.5, 2.5, "  Hello   in English  "),
+            TranscriptSegment(3, 9, "Bye"),
+        ]
+
+
+def test_english_captions_are_translated_once_for_the_clip(
+    make_short: Setup, db_conn: sqlite3.Connection
+) -> None:
+    service, project = make_short("land.mp4")
+    db_conn.execute("UPDATE transcripts SET language = 'hi'")
+    db_conn.commit()
+    translator = _Translator()
+    service.translator = translator
+    config = service.save_config(
+        project, replace(service.project(project).config, caption_language="english")
+    )
+    video_id = service.project(project).video_id
+    assert service.translates(video_id, config) and service.cues(video_id, config) == []
+    _run(service)
+    assert len(translator.calls) == 1 and translator.calls[0][1] == "hi"
+    assert translator.calls[0][0] == pytest.approx(6.0, abs=0.1)
+    cues = service.cues(video_id, config)
+    assert [(c.start_s, c.end_s, c.text) for c in cues] == [
+        (0.5, 2.5, "Hello in English"),
+        (3.0, 6.0, "Bye"),  # never past the end of the clip
+    ]
+    position = service.caption_segments(video_id, config)[0].position
+    corrected = replace(config, text_overrides={position: "Fixed by hand"})
+    assert service.cues(video_id, corrected)[0].text == "Fixed by hand"
+    request = service.request_render(project, KIND_EXPORT, force=True)
+    service.run_render(request.render.id)
+    assert len(translator.calls) == 1  # the stored translation is reused
+
+
+def test_english_speech_is_not_translated(make_short: Setup, db_conn: sqlite3.Connection) -> None:
+    service, project = make_short("land.mp4")
+    db_conn.execute("UPDATE transcripts SET language = 'en'")
+    db_conn.commit()
+    config = replace(service.project(project).config, caption_language="english")
+    video_id = service.project(project).video_id
+    assert not service.translates(video_id, config)
+    assert service.cues(video_id, config)
+
+
+def test_missing_translator_fails_the_render_clearly(
+    make_short: Setup, db_conn: sqlite3.Connection
+) -> None:
+    service, project = make_short("land.mp4")
+    db_conn.execute("UPDATE transcripts SET language = 'hi'")
+    db_conn.commit()
+    service.save_config(
+        project, replace(service.project(project).config, caption_language="english")
+    )
+    request = service.request_render(project, KIND_EXPORT)
+    with pytest.raises(ShortRenderError, match="English captions"):
+        service.run_render(request.render.id)
+
+
+@pytest.mark.parametrize("layout", ["crop", "split", "full"])
+def test_a_part_of_a_short_is_shown_differently(
+    make_short: Setup, ffmpeg: str, tmp_path: Path, layout: str
+) -> None:
+    service, project = make_short("land.mp4")
+    base = service.project(project).config
+    camera = (0.7, 0.0, 0.3, 0.35) if layout == "split" else None
+    config = replace(
+        apply_layout(base, layout, camera),
+        captions=replace(base.captions, enabled=False),
+        view_changes=(
+            ViewChange(3.0, 4.0, position=0.0),
+            ViewChange(5.0, 6.0, position=1.0),
+            ViewChange(6.5, 7.5, "full"),
+        ),
+    )
+    service.save_config(project, config)
+    out = _run(service, project=project)
+    source = service.original_path(service.videos.list_recent(-1)[0])
+    # (seconds into the Short, view and place expected there)
+    for at, view, position in (
+        (0.5, layout, 0.5),
+        (1.5, "crop", 0.0),
+        (2.5, layout, 0.5),
+        (3.5, "crop", 1.0),
+        (5.0, "full", 0.5),
+        (5.8, layout, 0.5),
+    ):
+        got = extract_frame(service.transcoder(), out, at, tmp_path / f"out_{at}.png")
+        frame = extract_frame(service.transcoder(), source, 2.0 + at, tmp_path / f"in_{at}.png")
+        with Image.open(got) as made, Image.open(frame) as original:
+            wanted = {
+                name: framed_still(
+                    original,
+                    compute_crop(1280, 720, place),
+                    None,
+                    config.captions,
+                    out_height=1920,
+                    layout=kind,
+                    facecam=camera,
+                )
+                for name, kind, place in (
+                    ("wanted", view, position),
+                    ("left", "crop", 0.0),
+                    ("right", "crop", 1.0),
+                    ("usual", layout, 0.5),
+                    ("whole", "full", 0.5),
+                )
+            }
+            errors = {
+                name: sum(ImageStat.Stat(ImageChops.difference(made.convert("RGB"), s)).mean) / 3
+                for name, s in wanted.items()
+            }
+        assert errors["wanted"] <= min(errors.values()) + 0.01, (at, errors)
+        assert errors["wanted"] < 15, (at, errors)
+
+
+@pytest.mark.parametrize("name", ["land.mp4", "silent.mp4"])
+def test_joined_shorts_export_as_one_verified_file(
+    make_short: Setup, ffmpeg: str, name: str, settings: Settings
+) -> None:
+    service, project = make_short(name)
+    video_id = service.project(project).video_id
+    service.save_config(project, ShortConfig(start_s=1.0, end_s=4.5))
+    second = service.shorts.create_project(
+        video_id, "test-second", "Second", 5.0, 9.0, ShortConfig(start_s=5.0, end_s=9.0)
+    )
+    joined = service.join([second.id, project], "Both")
+    assert joined.config.total_s == pytest.approx(7.5)
+    assert service.join([second.id, project]).id == joined.id
+    out = _run(service, project=joined.id)
+    props = _probe(out)
+    assert (props["w"], props["h"]) == (1080, 1920)
+    assert props["audio"] is (name != "silent.mp4")
+    assert abs(float(props["duration"]) - 7.5) < 0.4  # type: ignore[arg-type]
+    _decode(ffmpeg, out)
+    work = settings.derived_dir / "shorts" / "work"
+    assert not work.exists() or not list(work.iterdir())
+
+
+def test_shorts_that_overlap_or_repeat_cannot_be_joined(make_short: Setup) -> None:
+    service, project = make_short("land.mp4")
+    video_id = service.project(project).video_id
+    other = service.shorts.create_project(
+        video_id, "test-over", "Over", 6.0, 9.5, ShortConfig(start_s=6.0, end_s=9.5)
+    )
+    for bad in ([project], [project, project], [project, other.id]):
+        with pytest.raises(ShortConfigError):
+            service.join(bad)
