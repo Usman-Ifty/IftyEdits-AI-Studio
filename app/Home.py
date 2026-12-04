@@ -1,8 +1,9 @@
 """Streamlit entry point. Run with ``uv run iftyedits ui``.
 
-Four everyday pages: Home, My Shorts, Upload and Settings. The other tools stay registered
-but hidden until "Show all tools" is switched on, so nothing is lost. Some of them group more
-than one view script (My Videos = Library + Transcripts, Clip Editor = Clips + Short editor).
+Everyday pages: Home, My Shorts, Upload, Analytics, What to Clip and Settings. The other
+tools stay registered but hidden until "Show all tools" is switched on, so nothing is lost. Some
+of them group more than one view script (My Videos = Library + Transcripts, Clip Editor = Clips +
+Short editor).
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ navigation = st.navigation(
             st.Page("views/home.py", title="Home", icon=":material/home:", default=True),
             st.Page("views/exports.py", title="My Shorts", icon=":material/movie:"),
             st.Page("views/upload.py", title="Upload", icon=":material/cloud_upload:"),
+            st.Page("views/analytics.py", title="Analytics", icon=":material/insights:"),
+            st.Page("views/research.py", title="What to Clip", icon=":material/trending_up:"),
             st.Page("views/settings.py", title="Settings", icon=":material/settings:"),
         ],
         "Tools" if show_all else " ": [
@@ -54,12 +57,6 @@ navigation = st.navigation(
                 "views/clip_editor.py",
                 title="Clip Editor",
                 icon=":material/content_cut:",
-                visibility=extra,
-            ),
-            st.Page(
-                "views/analytics.py",
-                title="Analytics",
-                icon=":material/insights:",
                 visibility=extra,
             ),
             st.Page(

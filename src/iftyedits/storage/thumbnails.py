@@ -1,4 +1,4 @@
-"""Where the thumbnail pictures of a Short are kept. The names are the studio's own."""
+"""Where the thumbnail pictures of a Short are kept. The file names are chosen by the studio."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from iftyedits.config import Settings
 
 THUMBNAIL_DIR = "thumbnails"
-_NAME = re.compile(r"^(design|gemini)-[0-9a-f]{12}\.jpg$")
+_NAME = re.compile(r"^(design|gemini|own)-[0-9a-f]{12}\.jpg$")
 
 
 def thumbnail_folder(settings: Settings, project_id: int) -> Path:

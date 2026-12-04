@@ -272,6 +272,11 @@ with st.container(border=True):
             st.caption(LAYOUT_NOTES[layout])
         with amount:
             count = st.slider("How many Shorts", 1, 20, 8)
+            join_best = st.toggle(
+                "Also join the best moments",
+                help="Makes one extra Short, up to 2 minutes, that plays the strongest moments "
+                "one after another with the best one first.",
+            )
     with shown, st.container(horizontal_alignment="center"):
         st.image(_picture(source.key, layout, preset, language, False, source), width=250)
         st.caption(
@@ -288,7 +293,10 @@ with st.container(border=True):
         )
         only = st.toggle("Only these moments", key="home-only")
     go = st.button("Get Shorts", type="primary", icon=":material/auto_awesome:", width="stretch")
-st.caption(f"Videos over {settings.highlights_above_s / 3600:g} h: only the best parts are used.")
+st.caption(
+    f"Any length. Videos over {settings.highlights_above_s / 3600:g} h: only the best parts "
+    "are used."
+)
 
 if go:
     try:
@@ -303,6 +311,7 @@ if go:
             caption_language=language,
             wanted=moments,
             only_wanted=only and bool(moments),
+            join_best=join_best,
         ).validate()
         with closing(open_database(settings.db_path)) as conn:
             record = VideoUrlRepository(conn).get(video_url.source_key)

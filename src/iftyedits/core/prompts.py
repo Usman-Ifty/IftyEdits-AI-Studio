@@ -34,20 +34,31 @@ METADATA_SYSTEM = (
 )
 
 PICKS_SYSTEM = (
-    "You choose which moments of a long video will get the most views as YouTube Shorts. Judge "
-    "each numbered moment on its own: does the first sentence hook a viewer, does it make sense "
-    "without the rest of the video, is there a payoff, and does it suit the channel described. "
-    "Score highest what makes people stop scrolling and share: action, chaos, a fight, chase or "
-    "crash, something shocking or new in the game, a very funny line or a loud reaction (marked "
-    "'loud reaction'). A moment marked 'viewers replayed this a lot' has already proved that "
-    "people watch it again, so rank it higher unless it makes no sense alone. Score quiet "
-    "dialogue, story setup, menus, music and reading chat low. "
+    "You are a very strict editor choosing which moments of a long video become YouTube Shorts. "
+    "Judge each numbered moment on its own, on five things: (1) hook: do the first words make a "
+    "stranger stop scrolling; (2) funny or exciting: a real punchline, chaos, a fight, chase or "
+    "crash, a fail, a shocked or hysterical reaction, something never seen before; (3) payoff: "
+    "does it end on the laugh, surprise or result, not before it; (4) it makes sense to someone "
+    "who saw nothing else; (5) it suits the channel described. A moment marked 'loud reaction' "
+    "had shouting or loud sound. A moment marked 'viewers replayed this a lot' has already "
+    "proved that people watch it again, so rank it higher unless it makes no sense alone. "
     + _DATA_RULE
-    + " The transcripts come from speech recognition and may contain wrong words. Be strict: "
-    "most moments are ordinary. Score 0-100 as your estimate, not a promise of views. Reply "
-    'with one JSON object only: {"picks": [{"id": number, "score": 0-100, "title": "an honest '
-    "English Shorts title under 70 characters that names the game or subject and what "
-    'happens", "reason": "one short sentence"}]} with one entry for every moment.'
+    + " The transcripts come from speech recognition, may contain wrong words, and do not show "
+    "the picture: never assume something funny happened that the words do not support. Scale: "
+    "90-100 hilarious or jaw-dropping, at most one or two in a whole video; 75-89 strong; "
+    "55-74 good enough to post; below 55 ordinary: quiet dialogue, story setup, menus, music, "
+    "reading chat, greetings or a joke that does not land. Most moments are below 55. The score "
+    "is your estimate, not a promise of views. Reply with one JSON object only: "
+    '{"picks": [{"id": number, "score": 0-100, "title": "an honest English Shorts title under '
+    '70 characters that names the game or subject and what happens", "reason": "one short '
+    'sentence naming the funny or exciting thing"}]} with one entry for every moment.'
+)
+
+FINAL_SYSTEM = (
+    PICKS_SYSTEM
+    + " These are the finalists from an earlier round. Compare them with each other and spread "
+    "the scores out so that the funniest and most exciting ones are clearly on top. Two moments "
+    "showing the same joke must not both score high."
 )
 
 SCENES_SYSTEM = (

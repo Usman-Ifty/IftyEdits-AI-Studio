@@ -1,23 +1,27 @@
 # ruff: noqa: F811
-"""The Upload screen: nothing preselected, and one click approves exactly what was shown."""
+"""The Upload screen: only what YouTube asks, and one click approves exactly what was shown."""
 
 from __future__ import annotations
 
+import io
 import json
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 from PIL import Image
 from streamlit.testing.v1 import AppTest
-from streamlit.testing.v1.element_tree import Button, Selectbox
+from streamlit.testing.v1.element_tree import Button
 
 from iftyedits.adapters.youtube import TokenStore
 from iftyedits.config import Settings
 from iftyedits.core import rights as rt
 from iftyedits.core import youtube as yt
-from iftyedits.services.shorts import ShortService
+from iftyedits.services.publishing import PublishingService
+from iftyedits.services.quick_upload import CONFIRMATION
+from iftyedits.services.shorts import ShortService, SourceInfo
 from iftyedits.storage.db import open_database
+from iftyedits.storage.shorts import KIND_EXPORT, ShortRepository
 from iftyedits.storage.youtube import YouTubeRepository
 from tests.unit.test_ui_publish import _page, app_env, seeded  # noqa: F401
 from tests.unit.test_youtube import Google, google  # noqa: F401
@@ -51,12 +55,23 @@ def signed_in(
     return google
 
 
+@pytest.fixture
+def named_source(seeded: int, settings: Settings) -> None:
+    """The imported file gets a title and creator, as a downloaded link would have."""
+    conn = open_database(settings.db_path)
+    try:
+        publishing = PublishingService(settings, conn, None)
+        publishing.save_rights(
+            publishing.project(seeded).video_id,
+            rt.Rights(source_title="Show", creator="someone"),
+            confirmed=False,
+        )
+    finally:
+        conn.close()
+
+
 def _approve(app: AppTest) -> object:
     return next(b for b in app.button if b.label == "Approve and upload")
-
-
-def _box(app: AppTest, label: str) -> Selectbox[Any]:
-    return next(b for b in app.selectbox if b.label == label)
 
 
 def _records(settings: Settings, project_id: int) -> list[str]:
@@ -68,13 +83,9 @@ def _records(settings: Settings, project_id: int) -> list[str]:
 
 
 def _answer(app: AppTest) -> None:
-    _box(app, "May you use this video?").set_value(rt.ORIGINAL).run()
-    next(t for t in app.text_input if t.label == "Creator / channel").set_value("me").run()
-    next(c for c in app.checkbox if c.label.startswith("These rights details")).check().run()
     next(r for r in app.radio if r.label == "Is this video made for kids?").set_value(
         "not_for_kids"
     ).run()
-    next(c for c in app.checkbox if c.label.startswith("I watched this whole video")).check().run()
 
 
 def test_empty_state_without_exports(app_env: None) -> None:
@@ -90,20 +101,83 @@ def test_without_a_connection_it_offers_setup_only(seeded: int) -> None:
     assert not any(b.label == "Approve and upload" for b in app.button)
 
 
-def test_nothing_is_answered_for_the_owner(seeded: int, signed_in: Google) -> None:
+def test_only_what_youtube_asks_and_the_audience_is_left_to_the_owner(
+    seeded: int, signed_in: Google, named_source: None
+) -> None:
     app = _page("upload.py").run()
     assert not app.exception
     assert next(r for r in app.radio if r.label.startswith("Is this video")).value is None
     assert next(r for r in app.radio if r.label == "Visibility").value == "private"
-    assert _box(app, "May you use this video?").value is None
-    assert not any(c.value for c in app.checkbox)
+    assert not app.checkbox
+    assert not any(b.label == "May you use this video?" for b in app.selectbox)
+    assert any(m.value == CONFIRMATION for m in app.markdown)
+    assert any("Permission unknown" in c.value for c in app.caption)
     assert _approve(app).disabled  # type: ignore[attr-defined]
     assert any("My Channel" in m.value for m in app.markdown)
-    assert any("Still needed" in i.value for i in app.info)
+    assert any("made for kids" in i.value for i in app.info)
+    assert not any(b.label == "Export it now" for b in app.button)
+
+
+def test_public_is_chosen_for_each_upload_and_never_preselected(
+    seeded: int, signed_in: Google, named_source: None, settings: Settings
+) -> None:
+    conn = open_database(settings.db_path)
+    try:
+        PublishingService(settings, conn, None).set_setting(seeded, "visibility", "public")
+    finally:
+        conn.close()
+    app = _page("upload.py").run()
+    choice = next(r for r in app.radio if r.label == "Visibility")
+    assert choice.value == "private"
+    assert not any("anyone can watch it" in w.value for w in app.warning)
+    choice.set_value("public").run()
+    assert not app.exception
+    assert any("anyone can watch it" in w.value for w in app.warning)
+    _answer(app)
+    _approve(app).click().run()  # type: ignore[attr-defined]
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    conn = open_database(settings.db_path)
+    try:
+        record = YouTubeRepository(conn).list_for_project(seeded)[0]
+    finally:
+        conn.close()
+    assert record.details["visibility"] == "public" and record.status == yt.APPROVED
+
+
+def test_an_outdated_export_offers_a_new_one(
+    seeded: int,
+    signed_in: Google,
+    named_source: None,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    info = SourceInfo(1280, 720, 30.0, True, 20.0)  # the imported test file is not a real video
+    monkeypatch.setattr(ShortService, "source_info", lambda *_: info)
+    conn = open_database(settings.db_path)
+    try:
+        repo = ShortRepository(conn)
+        project = repo.get_project(seeded)
+        assert project is not None
+        repo.save_config(seeded, replace(project.config, end_s=15.0))
+    finally:
+        conn.close()
+    app = _page("upload.py").run()
+    _answer(app)
+    assert not app.exception
+    assert _approve(app).disabled  # type: ignore[attr-defined]
+    _button(app, "Export it now").click().run()
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    conn = open_database(settings.db_path)
+    try:
+        newest = ShortRepository(conn).list_renders(seeded, KIND_EXPORT)[0]
+    finally:
+        conn.close()
+    assert newest.active and newest.config.end_s == 15.0
+    assert any("Exporting" in i.value for i in app.info)
 
 
 def test_one_click_queues_one_private_upload(
-    seeded: int, signed_in: Google, settings: Settings
+    seeded: int, signed_in: Google, settings: Settings, named_source: None
 ) -> None:
     app = _page("upload.py").run()
     _answer(app)
@@ -117,7 +191,7 @@ def test_one_click_queues_one_private_upload(
 
 
 def test_a_change_made_in_the_same_click_is_shown_again_first(
-    seeded: int, signed_in: Google, settings: Settings
+    seeded: int, signed_in: Google, settings: Settings, named_source: None
 ) -> None:
     app = _page("upload.py").run()
     _answer(app)
@@ -151,7 +225,7 @@ def test_the_paid_picture_button_is_off_without_a_key(seeded: int, signed_in: Go
 
 
 def test_a_made_thumbnail_is_shown_and_goes_with_the_approval(
-    seeded: int, signed_in: Google, settings: Settings, stills: None
+    seeded: int, signed_in: Google, settings: Settings, stills: None, named_source: None
 ) -> None:
     app = _page("upload.py").run()
     _answer(app)
@@ -169,3 +243,100 @@ def test_a_made_thumbnail_is_shown_and_goes_with_the_approval(
         conn.close()
     assert details["thumbnail_name"] == picked.value and len(details["thumbnail_sha256"]) == 64
     assert signed_in.count("POST", "/upload") == 0
+
+
+def _png(colour: str = "#aa2200") -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (720, 1280), colour).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def _picked(app: AppTest) -> str:
+    return str(next(r for r in app.radio if r.label == "Thumbnail to send with the upload").value)
+
+
+def test_an_own_picture_can_be_uploaded_and_goes_with_the_approval(
+    seeded: int, signed_in: Google, settings: Settings, named_source: None
+) -> None:
+    app = _page("upload.py").run()
+    _answer(app)
+    app.file_uploader[0].set_value(("mine.png", _png(), "image/png")).run()
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    first = _picked(app)
+    assert first.startswith("own-")
+    app.run()  # the same file is not added twice
+    assert _picked(app) == first
+    assert len(list((settings.derived_dir / "thumbnails").rglob("*.jpg"))) == 1
+    _approve(app).click().run()  # type: ignore[attr-defined]
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    conn = open_database(settings.db_path)
+    try:
+        details = YouTubeRepository(conn).list_for_project(seeded)[0].details
+    finally:
+        conn.close()
+    assert details["thumbnail_name"] == first
+
+
+def test_a_pasted_picture_is_kept_and_selected(
+    seeded: int, signed_in: Google, settings: Settings
+) -> None:
+    app = _page("upload.py").run()
+    app.chat_input[0].upload("image.png", _png(), "image/png").run()
+    assert not app.exception and not app.error, [e.value for e in app.error]
+    assert _picked(app).startswith("own-")
+    app.chat_input[0].upload("image.png", _png("#0022aa"), "image/png").run()
+    assert len(list((settings.derived_dir / "thumbnails").rglob("*.jpg"))) == 2
+    assert _picked(app).startswith("own-")
+
+
+def test_a_broken_picture_is_refused_with_a_message(
+    seeded: int, signed_in: Google, settings: Settings
+) -> None:
+    app = _page("upload.py").run()
+    app.file_uploader[0].set_value(("mine.png", b"not a picture", "image/png")).run()
+    assert not app.exception
+    assert any("opens correctly" in e.value for e in app.toast)
+    assert not list((settings.derived_dir / "thumbnails").rglob("*.jpg"))
+
+
+def _tiktok(app: AppTest) -> AppTest:
+    return next(r for r in app.radio if r.label == "Upload to").set_value("TikTok").run()
+
+
+def test_tiktok_needs_no_youtube_sign_in_and_offers_no_upload(seeded: int) -> None:
+    app = _tiktok(_page("upload.py").run())
+    assert not app.exception
+    caption = next(a for a in app.text_area if a.label.startswith("Caption"))
+    assert caption.value and "#Shorts" not in caption.value
+    assert any(c.value == caption.value for c in app.code)
+    assert any("press **Post** there" in m.value for m in app.markdown)
+    assert not any(b.label == "Approve and upload" for b in app.button)
+
+
+def test_tiktok_refuses_a_too_long_caption(seeded: int) -> None:
+    app = _tiktok(_page("upload.py").run())
+    caption = next(a for a in app.text_area if a.label.startswith("Caption"))
+    caption.input("x" * 2201).run()
+    assert any("too long" in e.value for e in app.error)
+
+
+def test_tiktok_blocks_a_restricted_source(seeded: int, settings: Settings) -> None:
+    conn = open_database(settings.db_path)
+    try:
+        publishing = PublishingService(settings, conn, None)
+        publishing.save_rights(
+            publishing.project(seeded).video_id,
+            rt.Rights(status=rt.RESTRICTED, source_title="Show", creator="someone"),
+            confirmed=False,
+        )
+    finally:
+        conn.close()
+    app = _tiktok(_page("upload.py").run())
+    assert any("Do not post" in e.value for e in app.error)
+    assert not any(a.label.startswith("Caption") for a in app.text_area)
+
+
+def test_tiktok_names_the_account_to_post_to(seeded: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IFTYEDITS_TIKTOK_HANDLE", "@some.name")
+    app = _tiktok(_page("upload.py").run())
+    assert any("https://www.tiktok.com/@some.name" in m.value for m in app.markdown)

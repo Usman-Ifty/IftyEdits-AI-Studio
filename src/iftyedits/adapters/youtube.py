@@ -260,7 +260,7 @@ class YouTubeClient:
                     "response_type": "code",
                     "scope": " ".join((*yt.SCOPES, *extra_scopes)),
                     "access_type": "offline",
-                    "prompt": "consent",
+                    "prompt": "select_account consent",  # lets the owner pick the channel
                     "state": state,
                     "code_challenge": challenge,
                     "code_challenge_method": "S256",
@@ -448,6 +448,79 @@ class YouTubeClient:
             }
         )
         return self._get_json(f"{self._analytics}/reports?{query}")
+
+    def channel_report(
+        self,
+        start_date: str,
+        end_date: str,
+        metrics: str,
+        *,
+        dimensions: str,
+        filters: str = "",
+        sort: str = "",
+        max_results: int = 0,
+    ) -> dict[str, Any]:
+        """One Analytics report of the signed-in channel. Read only."""
+        params = {
+            "ids": "channel==MINE",
+            "startDate": start_date,
+            "endDate": end_date,
+            "metrics": metrics,
+            "dimensions": dimensions,
+        }
+        if filters:
+            params["filters"] = filters
+        if sort:
+            params["sort"] = sort
+        if max_results:
+            params["maxResults"] = str(max_results)
+        return self._get_json(f"{self._analytics}/reports?{urllib.parse.urlencode(params)}")
+
+    def upload_ids(self, limit: int = 50) -> list[str]:
+        """Ids of the signed-in channel's newest uploads (at most 50). Read only."""
+        query = urllib.parse.urlencode({"part": "contentDetails", "mine": "true"})
+        channels = self._get_json(f"{self._api}/channels?{query}").get("items")
+        try:
+            playlist = str(channels[0]["contentDetails"]["relatedPlaylists"]["uploads"])  # type: ignore[index]
+        except (TypeError, KeyError, IndexError) as exc:
+            raise YouTubeUploadError(
+                "YouTube did not say where this channel keeps its uploads.", yt.KIND_OTHER
+            ) from exc
+        query = urllib.parse.urlencode(
+            {"part": "contentDetails", "playlistId": playlist, "maxResults": min(limit, 50)}
+        )
+        items = self._get_json(f"{self._api}/playlistItems?{query}").get("items")
+        found: list[str] = []
+        for item in items if isinstance(items, list) else []:
+            details = item.get("contentDetails") if isinstance(item, dict) else None
+            video_id = details.get("videoId") if isinstance(details, dict) else None
+            if isinstance(video_id, str):
+                found.append(video_id)
+        return found
+
+    def search_videos(
+        self,
+        words: str,
+        published_after: str,
+        *,
+        creative_commons: bool = False,
+        long_only: bool = False,
+    ) -> dict[str, Any]:
+        """``search.list``: the most viewed videos for these words since a time. Read only.
+        YouTube allows 100 of these a day."""
+        params = {
+            "part": "snippet",
+            "type": "video",
+            "order": "viewCount",
+            "q": words,
+            "publishedAfter": published_after,
+            "maxResults": "50",
+        }
+        if creative_commons:
+            params["videoLicense"] = "creativeCommon"
+        if long_only:
+            params["videoDuration"] = "long"
+        return self._get_json(f"{self._api}/search?{urllib.parse.urlencode(params)}")
 
     def channel(self) -> tuple[str, str]:
         """``(channel id, title)`` of the signed-in account's channel."""

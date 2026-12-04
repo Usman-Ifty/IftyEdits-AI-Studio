@@ -23,13 +23,15 @@ from pathlib import Path
 from iftyedits.adapters.audio_levels import loudness_envelope
 from iftyedits.adapters.ffmpeg import FFmpeg
 from iftyedits.config import Settings
-from iftyedits.core.errors import JobCancelledError, SourceDownloadError
+from iftyedits.core.errors import IftyEditsError, JobCancelledError, SourceDownloadError
 from iftyedits.core.highlights import (
+    LOUD_SHARE,
     Part,
     file_range,
     heat_rows,
     loudness_curve,
     merge_windows,
+    part_count,
     pick_windows,
 )
 from iftyedits.core.models import ImportOutcome, Video
@@ -122,7 +124,7 @@ class UrlIngestService:
             if long
             else (self.settings.url_max_duration_s, "IFTYEDITS_URL_MAX_DURATION_S")
         )
-        if meta.duration_s is not None and meta.duration_s > limit:
+        if meta.duration_s is not None and 0 < limit < meta.duration_s:
             raise SourceDownloadError(
                 f"This video is {meta.duration_s / 3600:.1f} h long; the limit is "
                 f"{limit / 3600:.1f} h ({name})."
@@ -180,7 +182,7 @@ class UrlIngestService:
         if meta.is_live:
             raise SourceDownloadError("Live streams cannot be fetched. Wait until it has ended.")
         window = self._padded(meta, start_s, end_s)
-        if window[1] - window[0] > self.settings.url_max_duration_s:
+        if 0 < self.settings.url_max_duration_s < window[1] - window[0]:
             raise SourceDownloadError("That stretch is too long to fetch.")
         tag = f"{int(window[0])}-{int(window[1])}"
         downloader = self.downloader
@@ -272,25 +274,58 @@ class UrlIngestService:
         report: Progress,
         cancel: threading.Event | None,
     ) -> list[tuple[float, float]]:
-        """The parts of a long video worth downloading: the most replayed ones, or, when
-        YouTube has no replay graph, the loudest ones."""
+        """The parts of a long video worth downloading. Most are the most replayed ones and
+        some the loudest ones, so a loud moment the replay graph misses is still seen. Without
+        a replay graph all are chosen by loudness; without the sound, all by the graph."""
         duration = meta.duration_s or 0.0
-        count, length = self.settings.highlight_parts, self.settings.highlight_part_s
-        windows = pick_windows(duration, meta.heatmap, count, length)
-        if len(windows) >= min(count, 4):
-            return windows
-        report(0.0, "No replay graph; listening for the loudest moments")
-        sound = downloader.download_audio(url, folder / "sound", cancel=cancel)
-        wav = folder / "sound" / "sound-8k.wav"
-        self._to_wav(sound, wav, cancel)
-        envelope = loudness_envelope(wav, frame_s=1.0, cancel=cancel)
-        windows = pick_windows(
-            duration, loudness_curve(envelope.db, envelope.frame_s), count, length
+        length = self.settings.highlight_part_s
+        count = part_count(
+            duration, self.settings.highlight_parts, self.settings.highlight_parts_max
         )
+        replayed = pick_windows(duration, meta.heatmap, count, length)
+        has_graph = len(replayed) >= min(count, 4)
+        report(
+            0.0,
+            "Listening for loud moments"
+            if has_graph
+            else "No replay graph; listening for the loudest moments",
+        )
+        try:
+            loud = self._loudness(downloader, url, folder, cancel)
+        except JobCancelledError:
+            raise
+        except IftyEditsError as exc:
+            if not has_graph:
+                raise
+            logger.warning("Parts chosen from the replay graph only: %s", exc)
+            shutil.rmtree(folder / "sound", ignore_errors=True)
+            return replayed
+        if has_graph:
+            keep = pick_windows(duration, meta.heatmap, count - int(count * LOUD_SHARE), length)
+            keep += pick_windows(duration, loud, count - len(keep), length, taken=keep)
+            # loud stretches may all be taken already: the graph fills what is left
+            keep += pick_windows(duration, meta.heatmap, count - len(keep), length, taken=keep)
+            windows = sorted(keep)
+        else:
+            windows = pick_windows(duration, loud, count, length)
         shutil.rmtree(folder / "sound", ignore_errors=True)
         if not windows:
             raise SourceDownloadError("No usable parts were found in this video.")
         return windows
+
+    def _loudness(
+        self,
+        downloader: HighlightDownloader,
+        url: VideoUrl,
+        folder: Path,
+        cancel: threading.Event | None,
+    ) -> list[tuple[float, float, float]]:
+        """How loud each stretch of the video is, from its sound alone."""
+        sound = downloader.download_audio(url, folder / "sound", cancel=cancel)
+        wav = folder / "sound" / "sound-8k.wav"
+        self._to_wav(sound, wav, cancel)
+        envelope = loudness_envelope(wav, frame_s=1.0, cancel=cancel)
+        return loudness_curve(envelope.db, envelope.frame_s)
 
     def _to_wav(self, source: Path, target: Path, cancel: threading.Event | None) -> None:
         transcoder = FFmpeg(self.settings.ffmpeg_path)

@@ -21,8 +21,12 @@ from iftyedits.core.errors import ShortConfigError
 TARGET_ASPECT = (9, 16)
 MIN_CLIP_S = 3.0
 MAX_CLIP_S = 180.0
+MAX_JOINED = 8
+"""Most stretches in one joined Short."""
 MANUAL_PREFIX = "manual-"
 """Start of the key of a Short made from a moment the owner chose, not from a suggestion."""
+JOIN_PREFIX = "join-"
+"""Marks the key of a Short joined from other Shorts."""
 FRAME_RATE = 30
 CONFIG_VERSION = 1
 
@@ -649,11 +653,24 @@ class ShortConfig:
     """``"spoken"`` captions use the transcript; ``"english"`` ones are translated locally."""
     view_changes: tuple[ViewChange, ...] = ()
     """Stretches the owner shows differently, in time order and never overlapping."""
+    then: tuple[ShortConfig, ...] = ()
+    """Further stretches of the same video played after this one, each with its own settings.
+    Empty for an ordinary Short."""
 
     @property
     def duration_s(self) -> float:
-        """Length of the clip in seconds."""
+        """Length of the first (usually the only) stretch in seconds."""
         return self.end_s - self.start_s
+
+    @property
+    def pieces(self) -> tuple[ShortConfig, ...]:
+        """The stretches in playing order, each as a Short of its own."""
+        return (replace(self, then=()), *self.then)
+
+    @property
+    def total_s(self) -> float:
+        """Length of the finished Short, all stretches together."""
+        return self.duration_s + sum(part.duration_s for part in self.then)
 
     def validate(self, source_duration_s: float | None = None) -> ShortConfig:
         """Return a validated copy; raise :class:`ShortConfigError` with a clear reason."""
@@ -678,8 +695,10 @@ class ShortConfig:
             raise ShortConfigError("The split layout needs a face camera box")
         if self.caption_language not in CAPTION_LANGUAGES:
             raise ShortConfigError(f"Unknown caption language {self.caption_language!r}")
+        then = self._checked_parts(end - start, source_duration_s)
         return replace(
             self,
+            then=then,
             start_s=start,
             end_s=end,
             crop_position=_clamp(self.crop_position, 0.0, 1.0),
@@ -695,9 +714,31 @@ class ShortConfig:
             view_changes=_clean_view_changes(self.view_changes, start),
         )
 
+    def _checked_parts(
+        self, first_s: float, source_duration_s: float | None
+    ) -> tuple[ShortConfig, ...]:
+        if not self.then:
+            return ()
+        if len(self.then) >= MAX_JOINED:
+            raise ShortConfigError(f"At most {MAX_JOINED} parts can be joined")
+        if any(part.then for part in self.then):
+            raise ShortConfigError("A joined Short cannot be joined again")
+        parts = tuple(part.validate(source_duration_s) for part in self.then)
+        if any((part.audio.keep, part.output) != (self.audio.keep, self.output) for part in parts):
+            raise ShortConfigError("Joined parts need the same size, quality and sound setting")
+        total = first_s + sum(part.duration_s for part in parts)
+        if total > MAX_CLIP_S:
+            raise ShortConfigError(
+                f"The joined Short is {total:.0f} s long; the most is {MAX_CLIP_S:.0f} s"
+            )
+        return parts
+
     def to_dict(self) -> dict[str, Any]:
         """JSON-ready form (text-override keys become strings)."""
         data = asdict(self)
+        del data["then"]  # keeps the hash of every Short that is not joined
+        if self.then:
+            data["then"] = [part.to_dict() for part in self.then]
         data["text_overrides"] = {str(k): v for k, v in sorted(self.text_overrides.items())}
         data["version"] = CONFIG_VERSION
         captions = data["captions"]
@@ -760,6 +801,7 @@ class ShortConfig:
                     )
                     for change in data.get("view_changes", ())
                 ),
+                then=tuple(cls.from_dict(part) for part in data.get("then", ())),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ShortConfigError(f"Stored Short settings are unreadable: {exc}") from exc

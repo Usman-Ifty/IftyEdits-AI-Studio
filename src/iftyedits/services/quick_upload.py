@@ -4,7 +4,14 @@ This adds no new way to upload. :meth:`QuickUploadService.plan` shows exactly wh
 sent, and :meth:`QuickUploadService.submit` records the owner's choices through the same
 services as the Upload package page, passes the same readiness gate, and approves the same kind
 of draft. Nothing is sent unless every required item is done and the details still match what
-was on screen. Audience, rights and the review statement are never chosen for the owner.
+was on screen.
+
+The page asks only for what YouTube asks. Pressing the approval button is the owner's statement
+in :data:`CONFIRMATION`, which is shown beside it; it replaces the separate review and rights
+boxes. The saved rights status is never changed or upgraded: an unconfirmed record is confirmed
+as it is (for example "Permission unknown"). The made-for-kids answer is never chosen for the
+owner. A source marked restricted, missing evidence or credit, and open content flags still
+block.
 """
 
 from __future__ import annotations
@@ -27,31 +34,27 @@ from iftyedits.services.youtube_upload import (
     thumbnail_fields,
 )
 
-STATEMENT = (
-    "I watched this whole video and checked its words, title, description, hashtags, search "
-    "tags, language and whether any disclosures apply. I found nothing that should stop this "
-    "upload."
+CONFIRMATION = (
+    "By pressing Approve and upload you confirm that you watched this video, checked its words, "
+    "text, language and any disclosures it needs, and that you may use the source video. The "
+    "studio does not verify rights: that responsibility is yours."
 )
-"""The owner ticks this once. It stands for every checklist item in ``readiness.USER_CHECKS``."""
+"""Shown beside the button. Pressing it stands for every item in ``readiness.USER_CHECKS``."""
 
-REVIEW_NOTE = "Confirmed on the one-screen upload page: " + STATEMENT
+REVIEW_NOTE = "Approved on the Upload page. " + CONFIRMATION
+RIGHTS_PAGE = "on the Upload package page (switch on “Show all tools”, then open Clip Editor)"
 
 
 @dataclass(frozen=True, slots=True)
 class Choices:
-    """What is on screen: the text to send and the owner's own answers."""
+    """What is on screen: the text to send and the answers YouTube asks for."""
 
     title: str = ""
     description: str = ""
     hashtags: tuple[str, ...] = ()
     tags: tuple[str, ...] = ()
-    rights: Rights | None = None
-    """A new rights record, or None to keep the one already confirmed for this video."""
-    rights_confirmed: bool = False
-    rights_ack: bool = False
     audience: str = ""
     visibility: str = ""
-    reviewed: bool = False
     upload_again: bool = False
     category: str = ""
     """A YouTube category id, or empty to keep the saved one."""
@@ -65,8 +68,9 @@ class Plan:
 
     details: yt.UploadDetails | None
     problems: tuple[str, ...]
-    needs_rights_ack: bool = False
     uploaded_before: bool = False
+    export_outdated: bool = False
+    """True when the newest export no longer matches the Short's settings."""
 
     @property
     def fingerprint(self) -> str:
@@ -114,27 +118,18 @@ class QuickUploadService:
             },
         )
 
-    def _rights(self, video_id: int, choices: Choices) -> tuple[Rights, list[str]]:
-        problems: list[str] = []
-        if choices.rights is None:
-            rights = self.publishing.rights(video_id)
-            if not rights_confirmed(rights):
-                problems.append("Choose the rights status for this source video and confirm it.")
-        else:
-            rights = self.publishing.clean_rights(
-                choices.rights, confirmed=choices.rights_confirmed
-            )
-            problems.extend(rt.validate_rights(rights))
-            if not choices.rights_confirmed:
-                problems.append("Confirm that the rights details are accurate.")
+    def _rights(self, video_id: int) -> tuple[Rights, list[str]]:
+        """The saved rights record and what in it stops an upload."""
+        rights = self.publishing.rights(video_id)
+        problems = rt.validate_rights(rights)
         if rights.status == rt.RESTRICTED:
-            problems.append("The source is marked restricted or not cleared.")
+            problems.append(f"The source is marked restricted or not cleared {RIGHTS_PAGE}.")
         if not rights.source_identified:
-            problems.append("Name the source: its link, or its title and creator.")
+            problems.append(f"Name the source (its link, or title and creator) {RIGHTS_PAGE}.")
         if rights.needs_evidence and not rights.evidence_recorded:
-            problems.append("Write the evidence that shows you may use this video.")
+            problems.append(f"Write the evidence that shows you may use this video {RIGHTS_PAGE}.")
         if rights.attribution_required == "yes" and not rights.attribution_text.strip():
-            problems.append("Credit is required: write the credit line on the Upload package page.")
+            problems.append(f"Credit is required: write the credit line {RIGHTS_PAGE}.")
         return rights, problems
 
     def _review_problems(self, project_id: int) -> list[str]:
@@ -163,10 +158,12 @@ class QuickUploadService:
             problems.append("The clip changed after the last export. Export it again.")
         if channel is None:
             problems.append("The destination YouTube channel is not known yet.")
+        elif wrong := self.youtube.channel_problem(*channel):
+            problems.append(wrong)
         edits = self._edits(project_id, choices)
         stored = self.publishing.metadata(project_id)
         meta = replace(stored.metadata if stored else Metadata(), **edits)  # type: ignore[arg-type]
-        rights, rights_problems = self._rights(project.video_id, choices)
+        rights, rights_problems = self._rights(project.video_id)
         attribution = rights.attribution_text or rt.generate_attribution(rights)
         path = render.output_path
         saved = self.publishing.choices(project_id)[0].get("category", yt.DEFAULT_CATEGORY_ID)
@@ -197,14 +194,9 @@ class QuickUploadService:
             p for p in yt.validate(details) if channel is not None or "channel" not in p
         )
         problems.extend(rights_problems)
-        needs_ack = rights.status in rt.UNVERIFIED
-        if needs_ack and not choices.rights_ack:
-            problems.append("Accept that the rights are not verified, or change the status.")
         if choices.audience not in ("not_for_kids", "for_kids"):
             problems.append("Choose whether the video is made for kids.")
         problems.extend(self._review_problems(project_id))
-        if not choices.reviewed:
-            problems.append("Watch the video and tick the review statement.")
         before = self.youtube.already_uploaded(project_id, details.file_sha256)
         if before and not choices.upload_again:
             problems.append("This exact video was already uploaded. Tick “upload again”.")
@@ -213,7 +205,7 @@ class QuickUploadService:
         limit = self.youtube.limit_problem()
         if limit:
             problems.append(limit)
-        return Plan(details, tuple(dict.fromkeys(problems)), needs_ack, before)
+        return Plan(details, tuple(dict.fromkeys(problems)), before, not current)
 
     # ------------------------------------------------------------------ submit
 
@@ -247,11 +239,12 @@ class QuickUploadService:
         )
 
     def _record(self, project_id: int, choices: Choices) -> None:
-        """Save the owner's answers and confirm the checklist."""
+        """Save the owner's answers and what pressing the button confirms."""
         publishing = self.publishing
         video_id = publishing.project(project_id).video_id
-        if choices.rights is not None:
-            publishing.save_rights(video_id, choices.rights, confirmed=choices.rights_confirmed)
+        rights = publishing.rights(video_id)
+        if not rights_confirmed(rights):
+            rights = publishing.save_rights(video_id, rights, confirmed=True)
         stored = publishing.metadata(project_id)
         current = stored.metadata if stored else Metadata()
         changed = {
@@ -275,7 +268,7 @@ class QuickUploadService:
         if choices.category:
             publishing.set_setting(project_id, "category", choices.category)
         publishing.set_thumbnail(project_id, choices.thumbnail)
-        publishing.set_rights_ack(project_id, choices.rights_ack)
+        publishing.set_rights_ack(project_id, rights.status in rt.UNVERIFIED)
         for key in rd.USER_CHECKS:
             publishing.set_check(project_id, key, True)
         if publishing.readiness(project_id).status != rd.READY:

@@ -20,17 +20,19 @@ SECTIONS = [
     "Home",
     "My Shorts",
     "Upload",
+    "Analytics",
+    "What to Clip",
     "Settings",
     "Dashboard",
     "Import",
     "My Videos",
     "Clip Editor",
-    "Analytics",
     "Processing Queue",
     "Guides & Help",
 ]
 WRAPPERS = {
-    "my_videos.py": {"library.py", "transcripts.py"},
+    "my_videos.py": {"library.py", "transcripts.py", "join.py"},
+    "analytics.py": {"analytics_reach.py", "analytics_timing.py", "analytics_videos.py"},
     "clip_editor.py": {"clips.py", "editor.py", "publish.py"},
 }
 
@@ -93,7 +95,7 @@ def test_new_pages_run(page: str, app_env: None) -> None:
 def test_an_empty_library_does_not_hide_the_transcripts_panel(app_env: None) -> None:
     app = _page("my_videos.py").run()
     assert any("No videos yet" in i.value for i in app.info)
-    assert len(app.tabs) == 2
+    assert len(app.tabs) == 3
     assert any("No videos imported yet" in i.value for i in app.info)
     assert any(
         "Transcripts" in str(m.value) or "transcript" in str(m.value).lower()

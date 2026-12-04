@@ -10,6 +10,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from iftyedits.adapters.youtube import TokenStore
+from iftyedits.ui import chrome
 from tests.unit.test_ui_publish import _page, app_env, seeded  # noqa: F401
 
 
@@ -51,6 +52,19 @@ def test_configured_but_not_connected_offers_connect(seeded: int, connected: Pat
     assert not at.exception
     assert any(b.label == "Connect YouTube account" for b in at.button)
     assert not any(b.label == "Review upload details" for b in at.button)
+
+
+def test_disconnecting_forgets_the_channel_the_upload_page_read(
+    seeded: int, connected: Path
+) -> None:
+    TokenStore(connected).save(
+        {"refresh_token": "r", "access_token": "a", "expires_at": 9e12, "scope": ""}
+    )
+    at = _page("publish.py").run()
+    at.session_state[chrome.UPLOAD_CHANNEL_KEY] = ("UCold", "Old channel")
+    next(b for b in at.button if b.label == "Disconnect").click().run()
+    assert not at.exception
+    assert chrome.UPLOAD_CHANNEL_KEY not in at.session_state
 
 
 def test_connected_but_not_ready_blocks_review_and_explains(seeded: int, connected: Path) -> None:

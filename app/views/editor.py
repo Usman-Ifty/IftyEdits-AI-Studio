@@ -45,7 +45,12 @@ from iftyedits.pipeline.jobs import JobQueue
 from iftyedits.services.shorts import ShortService, build_short_service
 from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.db import open_database
-from iftyedits.storage.shorts import KIND_EXPORT, KIND_PREVIEW, ShortRepository
+from iftyedits.storage.shorts import (
+    KIND_EXPORT,
+    KIND_PREVIEW,
+    ShortRender,
+    ShortRepository,
+)
 from iftyedits.storage.videos import VideoRepository
 from iftyedits.ui import chrome, notify
 from iftyedits.ui.formatting import human_size
@@ -224,15 +229,32 @@ def clip_range(ss: Any) -> tuple[float, float]:
     )
 
 
-def show_change(change: dict[str, Any]) -> None:
-    """Move the preview inside this stretch, so an edit to it is seen at once."""
+def show_change(change: dict[str, Any], edge: str = "") -> None:
+    """Move the preview inside this stretch, so an edit to it is seen at once.
+
+    ``edge`` ("start" or "end") shows the first or last moment, for a time that was just moved.
+    """
     ss = st.session_state
     start, end = clip_range(ss)
     first = round(max(change["start"] - start, 0.0), 3)
-    last = min(change["end"], end) - start
+    last = round(min(change["end"], end) - start, 3)
+    if first >= last:
+        return
+    opening = ceil(first * 2) / 2  # the preview slider moves in half seconds
+    closing_moment = max(opening, (ceil(last * 2) - 1) / 2)
     at = ss.get(k("at"))
-    if first < last and (at is None or not first <= at < last):
-        ss[k("at")] = float(min(ceil(first * 2) / 2, round(end - start, 1)))
+    if edge == "end":
+        ss[k("at")] = float(closing_moment)
+    elif edge == "start" or at is None or not first <= at < last:
+        ss[k("at")] = float(min(opening, round(end - start, 1)))
+
+
+def shown_range(ss: Any, change: dict[str, Any]) -> tuple[float, float]:
+    """The part of a view change inside the Short, in seconds from the start of the Short."""
+    start, end = clip_range(ss)
+    length = round(end - start, 1)
+    low, high = (min(max(round(change[f] - start, 1), 0.0), length) for f in ("start", "end"))
+    return float(low), float(high)
 
 
 def show_usual_view() -> None:
@@ -280,7 +302,37 @@ def on_change_field(ident: int, field: str) -> None:
     for change in ss[k("changes")]:
         if change["id"] == ident:
             change[field] = value
-            show_change(change)
+            show_change(change, field if field in ("start", "end") else "")
+
+
+def on_change_range(ident: int) -> None:
+    """Copy a moved time frame slider into the change and preview the end that moved."""
+    ss = st.session_state
+    low, high = (float(v) for v in ss[k(f"vc-{ident}-range")])
+    start, end = clip_range(ss)
+    length = round(end - start, 1)
+    for change in ss[k("changes")]:
+        if change["id"] != ident:
+            continue
+        old_low, old_high = shown_range(ss, change)
+        moved_start = abs(low - old_low) > 0.01
+        moved_end = abs(high - old_high) > 0.01
+        if high - low < MIN_VIEW_CHANGE_S:  # the handles met: keep the shortest stretch
+            if moved_start:
+                low = min(low, length - MIN_VIEW_CHANGE_S)
+                high = low + MIN_VIEW_CHANGE_S
+                moved_end = True
+            else:
+                high = max(high, MIN_VIEW_CHANGE_S)
+                low = high - MIN_VIEW_CHANGE_S
+                moved_start = True
+        # a side that was not touched keeps its time, even outside the Short
+        if moved_start:
+            change["start"] = round(start + low, 3)
+        if moved_end:
+            change["end"] = round(start + high, 3)
+        if moved_start or moved_end:
+            show_change(change, "start" if moved_start else "end")
 
 
 def on_remove_change(ident: int) -> None:
@@ -317,13 +369,27 @@ def view_change_controls() -> None:
     changes: list[dict[str, Any]] = ss.get(k("changes"), [])
     for change in sorted(changes, key=lambda c: c["start"]):
         ident = change["id"]
-        names = {f: k(f"vc-{ident}-{f}") for f in ("start", "end", "layout", "position")}
+        names = {f: k(f"vc-{ident}-{f}") for f in ("range", "start", "end", "layout", "position")}
         # times are shown from the start of the Short, which may have moved since the last run
         ss[names["start"]] = round(change["start"] - start, 1)
         ss[names["end"]] = round(change["end"] - start, 1)
         ss[names["layout"]] = change["layout"]
         ss[names["position"]] = change["position"]
+        low, high = shown_range(ss, change)
+        if low < high:
+            ss[names["range"]] = (low, high)
         with st.container(border=True):
+            if low < high:
+                st.slider(
+                    "Time frame (s)",
+                    0.0,
+                    float(round(end - start, 1)),
+                    step=0.1,
+                    format="%.1f",
+                    key=names["range"],
+                    on_change=on_change_range,
+                    args=(ident,),
+                )
             c1, c2, c3 = st.columns([1, 1, 2])
             for column, field, label in ((c1, "start", "From (s)"), (c2, "end", "To (s)")):
                 column.number_input(
@@ -751,6 +817,78 @@ with t_caps, st.expander(f"Fix caption words ({len(segments)} lines)"):
 
 # ----------------------------------------------------------------------------- preview
 
+PICTURE = "Picture"
+PLAY = "Play video"
+
+
+def preview_videos(service: ShortService, wanted: str) -> tuple[list[ShortRender], bool]:
+    """``(preview renders of these settings, newest first; whether one is ready or on its way)``."""
+    service.sync_renders(pid)
+    matching = [
+        r for r in service.shorts.list_renders(pid, KIND_PREVIEW) if comparable(r.config) == wanted
+    ]
+    usable = any(r.active or playable(r) for r in matching)
+    return matching, usable
+
+
+def playable(render: ShortRender) -> bool:
+    path = render.output_path
+    return render.status == "succeeded" and path is not None and path.is_file()
+
+
+def request_preview(config: ShortConfig) -> None:
+    """Make a preview video of the shown settings, without saving them."""
+    try:
+        with closing(open_database(settings.db_path)) as conn:
+            _service(conn).request_render(pid, KIND_PREVIEW, config=config)
+    except IftyEditsError as exc:
+        notify.error(exc)
+
+
+def follow_changes(config: ShortConfig) -> None:
+    """While the owner watches video, keep one being made for what the controls show now."""
+    wanted = comparable(config)
+    with closing(open_database(settings.db_path)) as conn:
+        service = _service(conn)
+        matching, usable = preview_videos(service, wanted)
+        for render in service.shorts.list_renders(pid, KIND_PREVIEW):
+            if render.active and comparable(render.config) != wanted:
+                service.cancel_render(render.id)  # made for settings that changed since
+    # a failed one is not repeated by itself; the owner can press Try again
+    if not usable and not (matching and matching[0].status == "failed"):
+        request_preview(config)
+
+
+@st.fragment(run_every=2)
+def play_preview(config: ShortConfig, at: float) -> None:
+    """The preview video of these settings, or how far it is. Refreshed every two seconds."""
+    with closing(open_database(settings.db_path)) as conn:
+        service = _service(conn)
+        matching, _ = preview_videos(service, comparable(config))
+        queue = JobQueue(conn)
+        ready = next((r for r in matching if playable(r)), None)
+        active = next((r for r in matching if r.active), None)
+        job = queue.get(active.job_id) if active and active.job_id is not None else None
+        workers = queue.live_workers()
+    if ready is not None and ready.output_path is not None:
+        start = max(0, int(at) - 1)
+        with st.container(key="live-video"):
+            st.video(str(ready.output_path), start_time=start)
+        st.caption(f"Your changes. Starts at {start}s, just before the preview time.")
+    elif active is not None:
+        fraction = job.progress if job else 0.0
+        note = job.message if job and job.message else "Waiting to start"
+        st.progress(min(1.0, max(0.0, fraction)), text=f"Making the video: {note}")
+        if not workers:
+            st.warning("Nothing is processing. Start the app with `uv run iftyedits ui`.")
+    else:
+        if matching and matching[0].status == "failed":
+            notify.error_once(f"The video failed: {matching[0].error}")
+        if st.button("Try again", key=k("play-again")):
+            request_preview(config)
+            st.rerun()
+
+
 with right, st.container(key="live-preview"):
     if problem:
         notify.error_once(problem)
@@ -760,6 +898,13 @@ with right, st.container(key="live-preview"):
             # seeded here, not with a default value, because editing the view moves it
             shown = st.session_state.get(k("at"), min(1.5, config.duration_s / 2))
             st.session_state[k("at")] = float(min(shown, longest))
+            mode = st.segmented_control(
+                "Preview as",
+                [PICTURE, PLAY],
+                default=PICTURE,
+                key=k("mode"),
+                label_visibility="collapsed",
+            )
             heading = st.empty()
             picture = st.container(key="live-shot")
             at = st.slider("Preview at (s)", 0.0, longest, step=0.5, key=k("at"))
@@ -796,7 +941,12 @@ with right, st.container(key="live-preview"):
             )
             what = "changed view" if changed else "usual view"
             heading.markdown(f"**Live preview** · {at:.1f}s · {what}")
-            picture.image(shot, width="stretch")
+            if mode == PLAY:
+                follow_changes(config)
+                with picture:
+                    play_preview(config, at)
+            else:
+                picture.image(shot, width="stretch")
             if layout == LAYOUT_CROP and not geometry.is_full_frame:
                 st.image(
                     crop_guide(frame, geometry),
@@ -847,6 +997,24 @@ if a3.button("Save", key=k("save"), disabled=bool(problem), width="stretch"):
     st.rerun()
 
 
+def show_video(
+    column: Any, kind: str, heading: str, done: ShortRender | None, shown_settings: str
+) -> None:
+    """One of the two videos of a Short, or how to make it."""
+    column.markdown(f"**{heading}**")
+    press = "Press Export Short" if kind == KIND_EXPORT else "Press Preview video"
+    if done is None or done.output_path is None:
+        column.caption(f"Not made yet. {press} to make it.")
+        return
+    column.video(str(done.output_path))
+    if comparable(done.config) != shown_settings:
+        column.caption(f":material/history: Made with earlier settings. {press} to update it.")
+    column.caption(
+        f"{done.duration_s or 0:.0f}s, {human_size(done.size_bytes or 0)}  \n"
+        f"`{done.output_path.name}`"
+    )
+
+
 @st.fragment(run_every=2)
 def render_status(project_id: int, shown_settings: str) -> None:
     """Progress, results and errors of this Short's renders; refreshed every two seconds."""
@@ -874,7 +1042,9 @@ def render_status(project_id: int, shown_settings: str) -> None:
                 with closing(open_database(settings.db_path)) as conn:
                     stopped = _service(conn).cancel_render(render.id)
                 notify.info("Cancelling." if stopped else "Already finished.")
-    for kind_name, heading in ((KIND_PREVIEW, "Preview video"), (KIND_EXPORT, "Your Short")):
+    shown = ((KIND_PREVIEW, "Preview video"), (KIND_EXPORT, "Your Short"))
+    finished: dict[str, ShortRender] = {}
+    for kind_name, heading in shown:
         done = next(
             (
                 r
@@ -889,20 +1059,14 @@ def render_status(project_id: int, shown_settings: str) -> None:
         failed = next((r for r in renders if r.kind == kind_name and r.status == "failed"), None)
         if failed is not None and (done is None or failed.id > done.id):
             notify.error_once(f"{heading} failed: {failed.error}")
-        if done is not None and done.output_path is not None:
-            _, middle, _ = st.columns([1, 1, 1])  # a 9:16 video at full width is too tall
-            middle.markdown(f"**{heading}**")
-            middle.video(str(done.output_path))
-            if comparable(done.config) != shown_settings:
-                middle.caption(
-                    ":material/history: Made with earlier settings. "
-                    + ("Press Export Short" if kind_name == KIND_EXPORT else "Press Preview video")
-                    + " to update it."
-                )
-            middle.caption(
-                f"{done.duration_s or 0:.0f}s, {human_size(done.size_bytes or 0)}  \n"
-                f"`{done.output_path.name}`"
-            )
+        if done is not None:
+            finished[kind_name] = done
+    if finished:
+        # side by side, so the two can be compared; the outer columns keep 9:16 videos small
+        with st.container(key="video-pair"):
+            _, first, second, _ = st.columns([1, 2, 2, 1], gap="medium")
+            for column, (kind_name, heading) in zip((first, second), shown, strict=True):
+                show_video(column, kind_name, heading, finished.get(kind_name), shown_settings)
     with st.expander("History"):
         st.dataframe([render_row(r) for r in renders], hide_index=True, width="stretch")
 

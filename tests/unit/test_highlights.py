@@ -13,7 +13,13 @@ import pytest
 from iftyedits.adapters.ytdlp import YtDlpDownloader, parse_metadata
 from iftyedits.config import Settings
 from iftyedits.core.errors import JobCancelledError, SourceDownloadError
-from iftyedits.core.highlights import Part, crosses_join, loudness_curve, pick_windows
+from iftyedits.core.highlights import (
+    Part,
+    crosses_join,
+    loudness_curve,
+    part_count,
+    pick_windows,
+)
 from iftyedits.core.protocols import HighlightDownloader
 from iftyedits.core.sources import SourceMetadata, VideoUrl
 from iftyedits.services import highlights
@@ -153,7 +159,7 @@ def test_a_long_stream_downloads_only_its_best_parts(
     downloader = Parts(HOURS, GRAPH)
     result = _service(settings, ingest, downloader).fetch(URL)
     assert downloader.whole == 0
-    assert len(downloader.windows) == settings.highlight_parts
+    assert len(downloader.windows) == 40  # 8 per hour of a 5 hour stream
     saved = highlights.load_parts(settings, result.video.sha256)
     assert [p.source_start_s for p in saved] == [w[0] for w in downloader.windows]
     assert highlights.joins(settings, result.video.sha256)[0] == settings.highlight_part_s
@@ -173,9 +179,91 @@ def test_without_a_replay_graph_the_sound_is_used(
         _service(settings, ingest, Parts(HOURS, ())).fetch(URL)
 
 
-def test_an_endless_stream_is_refused(settings: Settings, ingest: IngestService) -> None:
+def test_a_stream_of_any_length_is_accepted(settings: Settings, ingest: IngestService) -> None:
+    graph = tuple((i * 3600.0, (i + 1) * 3600.0, float(i % 13)) for i in range(100))
+    downloader = Parts(100 * 3600.0, graph)
+    _service(settings, ingest, downloader).fetch(URL)
+    assert len(downloader.windows) == settings.highlight_parts_max
+
+
+def test_a_length_limit_still_works_when_one_is_set(
+    settings: Settings, ingest: IngestService
+) -> None:
+    limited = settings.model_copy(update={"url_max_stream_s": 4 * 3600.0})
     with pytest.raises(SourceDownloadError, match="IFTYEDITS_URL_MAX_STREAM_S"):
-        _service(settings, ingest, Parts(settings.url_max_stream_s + 1, GRAPH)).fetch(URL)
+        _service(limited, ingest, Parts(HOURS, GRAPH)).fetch(URL)
+
+
+@pytest.mark.parametrize(
+    ("hours", "expected"), [(1.1, 16), (2.0, 16), (3.0, 24), (6.0, 48), (30.0, 48)]
+)
+def test_longer_videos_get_more_parts(hours: float, expected: int) -> None:
+    assert part_count(hours * 3600.0, 16, 48) == expected
+
+
+def test_a_higher_fewest_wins_over_the_most() -> None:
+    assert part_count(3600.0, 60, 48) == 60
+
+
+def test_taken_windows_are_not_chosen_again() -> None:
+    first = pick_windows(600.0, CURVE, 2, 60.0)
+    more = pick_windows(600.0, CURVE, 2, 60.0, taken=first)
+    assert more and not set(first) & set(more)
+    assert all(b <= c or d <= a for a, b in first for c, d in more)
+
+
+def test_loud_stretches_the_graph_misses_are_fetched_too(
+    settings: Settings, ingest: IngestService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the graph only knows the first hour; the loudest stretch is near the end
+    graph = tuple((i * 180.0, (i + 1) * 180.0, float(20 - i)) for i in range(20))
+    loud = [(i * 30.0, (i + 1) * 30.0, -5.0 if i == 500 else -30.0) for i in range(600)]
+    monkeypatch.setattr(UrlIngestService, "_loudness", lambda *_a: loud)
+    downloader = Parts(HOURS, graph)
+    _service(settings, ingest, downloader).fetch(URL)
+    assert any(start <= 15000.0 and end >= 15030.0 for start, end in downloader.windows)
+    assert any(end < 3600.0 for _, end in downloader.windows)
+
+
+def test_without_a_graph_every_part_comes_from_the_sound(
+    settings: Settings, ingest: IngestService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loud = [(i * 30.0, (i + 1) * 30.0, float(i % 17)) for i in range(600)]
+    monkeypatch.setattr(UrlIngestService, "_loudness", lambda *_a: loud)
+    downloader = Parts(HOURS, ())
+    _service(settings, ingest, downloader).fetch(URL)
+    assert downloader.windows
+
+
+def test_a_cancel_while_listening_stops_the_run(
+    settings: Settings, ingest: IngestService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cancelled(*_args: object) -> None:
+        raise JobCancelledError("stop")
+
+    monkeypatch.setattr(UrlIngestService, "_loudness", cancelled)
+    downloader = Parts(HOURS, GRAPH)
+    with pytest.raises(JobCancelledError):
+        _service(settings, ingest, downloader).fetch(URL)
+    assert downloader.windows == []
+
+
+@pytest.mark.parametrize(("megabytes", "flag"), [(0, []), (500, ["--max-filesize", "500M"])])
+def test_the_download_size_is_limited_only_when_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, megabytes: int, flag: list[str]
+) -> None:
+    asked: list[list[str]] = []
+
+    def fetch(_self: YtDlpDownloader, extra: list[str], *_args: object) -> None:
+        asked.append(extra)
+        (tmp_path / "abcdefghijk.mp4").write_bytes(b"x")
+
+    monkeypatch.setattr(YtDlpDownloader, "_fetch", fetch)
+    YtDlpDownloader(max_filesize_mb=megabytes).download(
+        VideoUrl("youtube", "abcdefghijk"), tmp_path
+    )
+    assert asked[0][: len(flag)] == flag
+    assert ("--max-filesize" in asked[0]) == bool(flag)
 
 
 def test_a_damaged_part_list_counts_as_none(settings: Settings) -> None:

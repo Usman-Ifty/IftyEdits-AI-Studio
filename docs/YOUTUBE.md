@@ -6,12 +6,15 @@ JSON/TXT package) works exactly as in Phase 6.
 
 ## One-screen upload (added 2026-11-28)
 
-The **Upload** page (`services/quick_upload.py`) puts the owner's answers and the exact upload
-details on one screen with one **Approve and upload** button. It records the answers through the
-same services, passes the same readiness gate and creates the same fingerprinted draft; the button
-replaces the typed sentence on that page only. It refuses when anything differs from what was on
-screen, and saves nothing when something is missing. The steps below describe the longer path,
-which still exists.
+The **Upload** page (`services/quick_upload.py`) shows what YouTube asks (title, description,
+thumbnail, made for kids, visibility, and optionally hashtags, tags and category) and the exact
+upload details, with one **Approve and upload** button. Pressing it confirms the sentence beside it
+(video watched and checked, source may be used, rights not verified by the studio; decision D59).
+It records that through the same services, passes the same readiness gate and creates the same
+fingerprinted draft; the button replaces the typed sentence on that page only. It refuses when
+anything differs from what was on screen, and saves nothing when something is missing. Restricted
+sources, missing evidence or credit, open review flags and outdated exports still block. The steps
+below describe the longer path, which still exists.
 
 ## What it does
 
@@ -21,25 +24,31 @@ From **Clip Editor → Upload package → YouTube**, after the Phase 6 checklist
    the export file and its SHA-256, title, description, search tags, visibility and the made-for-kids
    answer you gave. Nothing is sent yet.
 2. You type `I approve this upload` and press **Approve and upload**. The upload runs in the background
-   worker as **Private or Unlisted only**.
-3. When it is done you get a link to YouTube Studio. The studio never publishes or schedules; you do
-   that in YouTube Studio.
+   worker with the approved visibility: **Private, Unlisted or Public**.
+3. When it is done you get a link to YouTube Studio. The studio never schedules and never changes a
+   video already uploaded; you do that in YouTube Studio.
 
 Safety rules enforced in code (`core/youtube.py`, `services/youtube_upload.py`) and tested:
 
-- Public is not offered. Choosing Public in the checklist means the upload is refused.
+- Public is sent only when it is part of the approved details (decision D60). The one-screen page
+  never preselects it. `videos.insert` notifies subscribers by default, and the studio does not
+  change that. Public upload is tested only against the local stub.
 - The approval is tied to a fingerprint of file hash, title, description, tags, visibility, audience
   and channel. If anything changes between draft, approval and upload, nothing is sent and you must
   approve again. The worker re-hashes the file and re-reads the channel just before uploading.
 - A failed approved upload can be retried; it is re-verified each time. Uploading the same file twice
   needs an explicit "upload again" tick.
+- With `IFTYEDITS_YOUTUBE_CHANNEL_ID` set, uploads are refused (on the page, at approval and in the
+  worker) unless the signed-in channel has that id. To switch channels, disconnect, connect again
+  and pick the channel on Google's account page.
 - A studio-side daily limit (`IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`, default 5, 0 = off) protects quota.
 - Quota, rate-limit, auth, no-channel and network errors are classified and shown in plain language.
 
 ## Thumbnails (added 2026-11-29)
 
-A thumbnail chosen on the Upload page is shown with the upload details and its SHA-256 is part of
-the approval. After the video is uploaded and recorded as successful, the worker checks
+The owner's own picture (JPG, PNG or WEBP, checked and re-saved as a JPEG of at most 2 MB) or a
+made one can be chosen on the Upload page. It is shown with the upload details and its SHA-256 is
+part of the approval. After the video is uploaded and recorded as successful, the worker checks
 `videos.list` (`processingDetails`) every 15 s, at most 20 times, then calls `thumbnails.set` once
 (<https://developers.google.com/youtube/v3/docs/thumbnails/set>; the `youtube.upload` scope covers
 it, so no new sign-in is needed). A failure is saved as a note on the upload and never fails it.
@@ -74,8 +83,8 @@ loopback redirect, PKCE and a random `state` check.
   December 2025, and the Quota Calculator page still shows 1600). The default project quota is 10,000
   units/day. Uploads also fall under a separate "Video Uploads" quota bucket (about 100 per day).
 - The old rule that unverified API projects upload only as private appears reversed in the revision
-  history (2 November 2026), but the YouTube Help page still describes it. The studio uploads
-  private/unlisted anyway.
+  history (2 November 2026), but the YouTube Help page still describes it. A Public upload may
+  therefore stay private; check it in YouTube Studio.
 - Do not rely on these numbers: the studio reports the real error YouTube returns.
   Sources: developers.google.com/youtube/v3/revision_history, /docs/videos/insert, /determine_quota_cost.
 
@@ -104,6 +113,26 @@ note and the other numbers are still stored.
 References for both reports: developers.google.com/youtube/analytics
 (reports.query, channel reports) and developers.google.com/youtube/v3/docs/videos/list, read
 2026-11-27. **Not verified against real Google**; only the local stub and tests exercise it.
+
+## Channel reach and topic research (added 2026-11-29)
+
+All read only, run only when a button is pressed.
+
+| What | Request |
+|---|---|
+| Newest 50 uploads | Data API `channels.list`, `playlistItems.list`, `videos.list` |
+| Daily views, engaged views, watch time, subscribers | `reports.query`, dimension `day` |
+| Traffic sources by day | `day,insightTrafficSourceType` |
+| Subscribed or not; countries | `subscribedStatus`; `country` |
+| Search words | `insightTrafficSourceDetail`, filter `insightTrafficSourceType==YT_SEARCH`, 25 rows |
+| Newest 25 videos | one daily and one traffic-source report each |
+| What to Clip | `search.list` (`order=viewCount`, 50 results; its own limit of 100 calls a day), then `videos.list` |
+
+The channel reports need the detailed analytics permission; search needs only
+`youtube.readonly`. The Analytics API has no hour-of-day dimension and no "shown in feed" or
+"swiped away" metric. Reference: developers.google.com/youtube/analytics and
+developers.google.com/youtube/v3/docs/search/list, read 2026-11-29. **Not yet verified against real
+Google**; tests use a fake client.
 
 ## Trying it without Google (local stub)
 

@@ -314,7 +314,10 @@ with tab_processing:
             {"Setting": "Use loudness signal", "Value": str(settings.clip_use_audio)},
             {"Setting": "Use scene changes", "Value": str(settings.clip_use_scenes)},
             {"Setting": "Export encoder", "Value": settings.export_encoder},
-            {"Setting": "Largest download (MB)", "Value": str(settings.url_max_filesize_mb)},
+            {
+                "Setting": "Largest download (MB)",
+                "Value": str(settings.url_max_filesize_mb or "No limit"),
+            },
         ],
         hide_index=True,
         width="stretch",
@@ -328,9 +331,9 @@ with tab_ai, closing(open_database(settings.db_path)) as conn:
 
 with tab_youtube:
     st.write(
-        "Optional. Connect your YouTube account to upload a finished Short as a private or "
-        "unlisted video after you approve the exact details. Nothing is ever published or "
-        "scheduled automatically."
+        "Optional. Connect your YouTube account to upload a finished Short after you approve "
+        "the exact details. Nothing is published unless you choose Public for that upload, and "
+        "nothing is scheduled."
     )
     youtube_panel.connection_card(settings)
 

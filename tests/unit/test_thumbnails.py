@@ -45,7 +45,13 @@ from iftyedits.storage.shorts import ShortProject
 from iftyedits.storage.thumbnails import thumbnail_folder, thumbnail_path
 from tests.unit.test_ai_providers import Reply, Stub, serve  # noqa: F401
 from tests.unit.test_phase69_validation import export, project, video  # noqa: F401
-from tests.unit.test_quick_upload import CHANNEL, answers, exported, submit  # noqa: F401
+from tests.unit.test_quick_upload import (  # noqa: F401
+    CHANNEL,
+    answers,
+    exported,
+    named,
+    submit,
+)
 from tests.unit.test_youtube import Google, google, make_client  # noqa: F401
 
 KEY = "image-key-not-real"
@@ -333,6 +339,89 @@ def test_only_the_studios_own_names_are_accepted(
         PublishingService(settings, db_conn, None).set_thumbnail(project.id, name)
 
 
+# ------------------------------------------------------------------ the owner's own picture
+
+
+def _bytes(picture: Image.Image, kind: str, **options: object) -> bytes:
+    buffer = io.BytesIO()
+    picture.save(buffer, kind, **options)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["JPEG", "PNG", "WEBP"])
+def test_an_own_picture_is_kept_as_a_jpeg_of_the_same_shape(
+    settings: Settings, db_conn: sqlite3.Connection, project: ShortProject, kind: str
+) -> None:
+    maker = _maker(settings, db_conn)
+    made = maker.add_own(project.id, _bytes(Image.new("RGB", (640, 360), "#aa3300"), kind))
+    assert made.name.startswith("own-") and maker.listed(project.id) == [made.name]
+    assert made.path.is_relative_to(settings.derived_dir)
+    assert thumbnail_path(settings, project.id, made.name) == made.path
+    with Image.open(made.path) as picture:
+        assert picture.format == "JPEG" and picture.size == (640, 360)
+    maker.publishing.set_thumbnail(project.id, made.name)
+
+
+def test_a_large_detailed_picture_fits_youtubes_limit(
+    settings: Settings, db_conn: sqlite3.Connection, project: ShortProject
+) -> None:
+    noise = Image.effect_noise((3000, 2400), 100).convert("RGB")
+    made = _maker(settings, db_conn).add_own(project.id, _bytes(noise, "PNG"))
+    assert made.path.stat().st_size <= th.MAX_BYTES
+    with Image.open(made.path) as picture:
+        assert picture.size == (1920, 1536)
+
+
+def test_transparency_turns_black_and_phone_rotation_is_applied(
+    settings: Settings, db_conn: sqlite3.Connection, project: ShortProject
+) -> None:
+    maker = _maker(settings, db_conn)
+    clear = maker.add_own(project.id, _bytes(Image.new("RGBA", (20, 20), (255, 0, 0, 0)), "PNG"))
+    with Image.open(clear.path) as picture:
+        assert picture.getpixel((10, 10)) == (0, 0, 0)
+    exif = Image.Exif()
+    exif[0x0112] = 6  # the camera was held sideways
+    turned = maker.add_own(
+        project.id, _bytes(Image.new("RGB", (40, 20), "white"), "JPEG", exif=exif)
+    )
+    with Image.open(turned.path) as picture:
+        assert picture.size == (20, 40)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"", b"not a picture", _jpeg()[:100], _bytes(Image.new("RGB", (8, 8)), "GIF")],
+    ids=["empty", "text", "cut off", "gif"],
+)
+def test_anything_but_a_whole_picture_is_refused(
+    settings: Settings, db_conn: sqlite3.Connection, project: ShortProject, data: bytes
+) -> None:
+    maker = _maker(settings, db_conn)
+    with pytest.raises(ThumbnailError, match="opens correctly"):
+        maker.add_own(project.id, data)
+    assert maker.listed(project.id) == []
+
+
+@pytest.mark.parametrize(
+    ("limit", "value", "message"),
+    [("OWN_MAX_MB", 0, "smaller than"), ("OWN_MAX_PIXELS", 100, "too many pixels")],
+)
+def test_an_oversized_picture_is_refused(
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    project: ShortProject,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+    value: int,
+    message: str,
+) -> None:
+    monkeypatch.setattr(th, limit, value)
+    maker = _maker(settings, db_conn)
+    with pytest.raises(ThumbnailError, match=message):
+        maker.add_own(project.id, _jpeg())
+    assert maker.listed(project.id) == []
+
+
 # ------------------------------------------------------------------ with the upload
 
 
@@ -374,7 +463,7 @@ def _sent(google: Google) -> list[bytes]:
 
 
 def test_an_upload_without_a_thumbnail_is_unchanged(
-    quick: QuickUploadService, exported: ShortProject, google: Google
+    quick: QuickUploadService, exported: ShortProject, named: None, google: Google
 ) -> None:
     plan = quick.plan(exported.id, answers(quick, exported.id), CHANNEL)
     assert plan.details is not None and "thumbnail_name" not in plan.details.to_dict()
@@ -387,6 +476,7 @@ def test_the_approved_picture_is_set_after_youtube_processed_the_video(
     settings: Settings,
     quick: QuickUploadService,
     exported: ShortProject,
+    named: None,
     google: Google,
     waits: list[float],
 ) -> None:
@@ -408,6 +498,7 @@ def test_a_video_still_processing_is_waited_for_a_bounded_time(
     settings: Settings,
     quick: QuickUploadService,
     exported: ShortProject,
+    named: None,
     google: Google,
     waits: list[float],
 ) -> None:
@@ -421,7 +512,11 @@ def test_a_video_still_processing_is_waited_for_a_bounded_time(
 
 
 def test_a_refused_thumbnail_does_not_fail_the_upload(
-    settings: Settings, quick: QuickUploadService, exported: ShortProject, google: Google
+    settings: Settings,
+    quick: QuickUploadService,
+    exported: ShortProject,
+    named: None,
+    google: Google,
 ) -> None:
     submit(
         quick, exported.id, answers(quick, exported.id, thumbnail=_picture(settings, exported.id))
@@ -434,7 +529,11 @@ def test_a_refused_thumbnail_does_not_fail_the_upload(
 
 
 def test_a_picture_changed_after_approval_stops_the_upload(
-    settings: Settings, quick: QuickUploadService, exported: ShortProject, google: Google
+    settings: Settings,
+    quick: QuickUploadService,
+    exported: ShortProject,
+    named: None,
+    google: Google,
 ) -> None:
     name = _picture(settings, exported.id)
     submit(quick, exported.id, answers(quick, exported.id, thumbnail=name))

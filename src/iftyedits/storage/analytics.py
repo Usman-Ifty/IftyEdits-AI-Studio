@@ -134,6 +134,42 @@ class AnalyticsRepository:
                 ),
             )
 
+    def save_channel(self, channel_id: str, payload: str) -> str:
+        """Keep one channel report; returns when it was stored."""
+        now = utc_now()
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO channel_reports (fetched_at, channel_id, payload) VALUES (?, ?, ?)",
+                (now, channel_id, payload),
+            )
+        return now
+
+    def latest_channel(self, channel_id: str = "") -> tuple[str, str] | None:
+        """``(fetched at, payload)`` of the newest report, of one channel when given."""
+        row = self.conn.execute(
+            "SELECT fetched_at, payload FROM channel_reports "
+            "WHERE ? = '' OR channel_id = ? ORDER BY id DESC LIMIT 1",
+            (channel_id, channel_id),
+        ).fetchone()
+        return (str(row[0]), str(row[1])) if row else None
+
+    def save_research(self, words: str, payload: str) -> str:
+        """Keep one research run; returns when it was stored."""
+        now = utc_now()
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO research_runs (fetched_at, words, payload) VALUES (?, ?, ?)",
+                (now, words, payload),
+            )
+        return now
+
+    def latest_research(self) -> tuple[str, str, str] | None:
+        """``(fetched at, words, payload)`` of the newest research run."""
+        row = self.conn.execute(
+            "SELECT fetched_at, words, payload FROM research_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return (str(row[0]), str(row[1]), str(row[2])) if row else None
+
     def snapshot_count(self, video_id: str) -> int:
         """How many snapshots a video has."""
         row = self.conn.execute(

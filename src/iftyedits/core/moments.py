@@ -109,3 +109,29 @@ def separate(
         found[first] = (first_start, round(cut, 3))
         found[second] = (round(max(second_start, cut), 3), second_end)
     return found
+
+
+def joined_order(
+    parts: Sequence[tuple[int, float, float, float]],
+    max_total_s: float,
+    max_parts: int,
+) -> list[int]:
+    """Which ``(id, score, start, end)`` moments to join, in playing order.
+
+    The highest scores are taken while they fit ``max_total_s`` and do not overlap. The best
+    one plays first, as the hook; the others follow in the order they happened. Empty when
+    fewer than two fit.
+    """
+    chosen: list[tuple[int, float, float, float]] = []
+    total = 0.0
+    for part in sorted(parts, key=lambda p: (-p[1], p[2])):
+        _, _, start, end = part
+        if len(chosen) >= max_parts or total + end - start > max_total_s:
+            continue
+        if any(start < other[3] and other[2] < end for other in chosen):
+            continue
+        chosen.append(part)
+        total += end - start
+    if len(chosen) < 2:
+        return []
+    return [chosen[0][0], *(p[0] for p in sorted(chosen[1:], key=lambda p: p[2]))]

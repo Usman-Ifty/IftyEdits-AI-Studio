@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from iftyedits.config import Settings
@@ -26,8 +26,12 @@ from iftyedits.storage.originals import assert_safe_output_path
 logger = logging.getLogger(__name__)
 
 AI_DIR = "ai"
-MAX_RANKED = 60
-CLIP_TEXT_LIMIT = 900
+MAX_RANKED = 120
+RANK_BATCH = 60
+"""Moments judged per request, so the reply is never cut off."""
+CLIP_TEXT_LIMIT = 1600
+FINALISTS = 20
+"""The best moments of a long ranking are compared once more, against each other."""
 MAX_OUTPUT_TOKENS = 12000
 SUBTITLE_BATCH = 80
 CONTEXT_BEFORE_S = 30.0
@@ -54,6 +58,14 @@ def _patiently(model: TextModel, system: str, prompt: str, wait: Wait | None) ->
             if seconds is None or wait is None:
                 raise
             wait(seconds)
+
+
+def _excerpt(text: str, limit: int = CLIP_TEXT_LIMIT) -> str:
+    """A long transcript with its middle left out: the hook and the payoff both stay."""
+    if len(text) <= limit:
+        return text
+    half = (limit - 5) // 2
+    return f"{text[:half]} ... {text[-half:]}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +121,56 @@ class ClipRanker:
         self.model = model
         self.wait = wait
 
+    def _final_round(
+        self,
+        source_title: str,
+        asked: Sequence[ClipCandidate],
+        found: dict[str, Pick],
+        segments: Sequence[StoredSegment],
+        replayed: Collection[str],
+    ) -> dict[str, Pick]:
+        """The leaders judged against each other. No other moment may then score above the
+        weakest of them. The first scores stay when this round fails."""
+        leaders = sorted(
+            (c for c in asked if c.key in found), key=lambda c: (-found[c.key].score, c.rank)
+        )[:FINALISTS]
+        try:
+            again = self._judge(
+                source_title, leaders, segments, replayed, system=prompts.FINAL_SYSTEM
+            )
+        except LlmError as exc:
+            logger.warning("AI final comparison skipped: %s", exc)
+            return found
+        ceiling = min(pick.score for pick in again.values())
+        ahead = {c.key for c in leaders}
+        merged = {
+            key: pick if key in ahead else replace(pick, score=min(pick.score, ceiling))
+            for key, pick in found.items()
+        }
+        return merged | again
+
+    def _judge(
+        self,
+        source_title: str,
+        batch: Sequence[ClipCandidate],
+        segments: Sequence[StoredSegment],
+        replayed: Collection[str],
+        system: str = prompts.PICKS_SYSTEM,
+    ) -> dict[str, Pick]:
+        clips = []
+        for number, c in enumerate(batch, start=1):
+            start, end = c.effective_start_s, c.effective_end_s
+            text = " ".join(s.text for s in segments if s.end_s > start and s.start_s < end)
+            loud = " (loud reaction)" if any("loudness" in m for m in c.methods) else ""
+            hot = " (viewers replayed this a lot)" if c.key in replayed else ""
+            clips.append((number, end - start, _excerpt(text) + loud + hot))
+        prompt = prompts.picks_prompt(
+            clips, source_title=source_title, channel=self.settings.channel_profile
+        )
+        with us.feature_scope("clip-picks"):
+            reply = _patiently(self.model, system, prompt, self.wait)
+        return parse_picks(reply, [c.key for c in batch])
+
     def rank(
         self,
         sha256: str,
@@ -119,28 +181,25 @@ class ClipRanker:
     ) -> dict[str, Pick]:
         """Picks for the best-scoring candidates, stored for the pages. Empty on failure.
 
-        ``replayed`` holds the keys of moments that viewers of the source video replayed a lot.
+        ``replayed`` holds the keys of moments that viewers of the source video replayed a lot;
+        they are judged first. Moments are sent in batches, and a failed batch keeps what the
+        earlier ones answered.
         """
-        asked = sorted(candidates, key=lambda c: c.rank)[:MAX_RANKED]
-        if not asked:
+        asked = sorted(candidates, key=lambda c: (c.key not in replayed, c.rank))[:MAX_RANKED]
+        found: dict[str, Pick] = {}
+        complete = True
+        for first in range(0, len(asked), RANK_BATCH):
+            batch = asked[first : first + RANK_BATCH]
+            try:
+                found |= self._judge(source_title, batch, segments, replayed)
+            except LlmError as exc:
+                logger.warning("AI clip ranking stopped after %d moment(s): %s", len(found), exc)
+                complete = False
+                break
+        if not found:
             return {}
-        clips = []
-        for number, c in enumerate(asked, start=1):
-            start, end = c.effective_start_s, c.effective_end_s
-            text = " ".join(s.text for s in segments if s.end_s > start and s.start_s < end)
-            loud = " (loud reaction)" if any("loudness" in m for m in c.methods) else ""
-            hot = " (viewers replayed this a lot)" if c.key in replayed else ""
-            clips.append((number, end - start, text[:CLIP_TEXT_LIMIT] + loud + hot))
-        prompt = prompts.picks_prompt(
-            clips, source_title=source_title, channel=self.settings.channel_profile
-        )
-        try:
-            with us.feature_scope("clip-picks"):
-                reply = _patiently(self.model, prompts.PICKS_SYSTEM, prompt, self.wait)
-            found = parse_picks(reply, [c.key for c in asked])
-        except LlmError as exc:
-            logger.warning("AI clip ranking skipped: %s", exc)
-            return {}
+        if complete and len(found) > FINALISTS:
+            found = self._final_round(source_title, asked, found, segments, replayed)
         target = assert_safe_output_path(
             picks_path(self.settings, sha256),
             originals_root=self.settings.originals_dir,
@@ -247,6 +306,8 @@ class SubtitleWriter:
                     prompts.SUBTITLE_SYSTEM, prompt, max_tokens=MAX_OUTPUT_TOKENS
                 )
             english.extend(parse_lines(reply, len(batch)))
+        if segments and not any(english):
+            raise LlmFormatError("The model gave no subtitle text.")
         return [
             TranscriptSegment(max(0.0, s.start_s - start_s), max(0.0, s.end_s - start_s), line)
             for s, line in zip(segments, english, strict=True)

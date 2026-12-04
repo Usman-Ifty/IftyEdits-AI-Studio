@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     ffprobe_path: str = "ffprobe"
     probe_timeout_s: float = 60.0
     ffmpeg_path: str = "ffmpeg"
-    ffmpeg_timeout_s: float = Field(default=6 * 3600.0, gt=0)
+    ffmpeg_timeout_s: float = Field(default=24 * 3600.0, gt=0)
     proxy_encoder: EncoderPreference = "auto"
     export_encoder: EncoderPreference = "auto"
     face_framing: bool = True
@@ -69,20 +69,26 @@ class Settings(BaseSettings):
     transcription_beam_size: int = Field(default=5, ge=1, le=10)
     transcription_vad: bool = True
     transcription_word_timestamps: bool = True
-    transcription_timeout_s: float = Field(default=6 * 3600.0, gt=0)
+    transcription_timeout_s: float = Field(default=48 * 3600.0, gt=0)
     clip_min_s: float = Field(default=15.0, gt=0, le=600)
     clip_target_s: float = Field(default=40.0, gt=0, le=600)
     clip_max_s: float = Field(default=60.0, gt=0, le=600)
-    clip_max_candidates: int = Field(default=40, ge=1, le=200)
-    url_max_duration_s: float = Field(default=4 * 3600.0, gt=0)
-    url_download_timeout_s: float = Field(default=3600.0, gt=0)
-    url_max_filesize_mb: int = Field(default=4096, ge=50)
+    clip_max_candidates: int = Field(default=120, ge=1, le=200)
+    url_max_duration_s: float = Field(default=0.0, ge=0)
+    """Longest linked video downloaded whole (0 = no limit)."""
+    url_download_timeout_s: float = Field(default=12 * 3600.0, gt=0)
+    """Safety stop for one download that hangs (one part of a long video is one download)."""
+    url_max_filesize_mb: int = Field(default=0, ge=0)
+    """Largest file one download may be, in MB (0 = no limit)."""
     highlights_above_s: float = Field(default=3600.0, ge=600)
     """A linked video longer than this is not downloaded whole: only its best parts are."""
     highlight_parts: int = Field(default=16, ge=2, le=60)
+    """Fewest parts taken from a long video. Longer videos get more, up to the maximum."""
+    highlight_parts_max: int = Field(default=48, ge=2, le=200)
     highlight_part_s: float = Field(default=150.0, ge=60, le=600)
-    url_max_stream_s: float = Field(default=24 * 3600.0, gt=0)
-    """Longest linked video accepted when only its best parts are downloaded."""
+    url_max_stream_s: float = Field(default=0.0, ge=0)
+    """Longest linked video accepted when only its best parts are downloaded (0 = no
+    limit)."""
     clip_max_overlap: float = Field(default=0.5, ge=0, le=1)
     clip_scene_threshold: float = Field(default=0.3, ge=0.05, le=0.95)
     clip_use_audio: bool = True
@@ -121,6 +127,10 @@ class Settings(BaseSettings):
     """OAuth client JSON downloaded from Google Cloud (Desktop app type). Optional."""
     youtube_token_path: Path | None = None
     """Where the sign-in token is kept; default ``~/.config/iftyedits/youtube_token.json``."""
+    youtube_channel_id: str = Field(default="", pattern=r"^(UC[A-Za-z0-9_-]{22})?$")
+    """The only channel uploads may go to (empty = whichever channel is signed in)."""
+    tiktok_handle: str = Field(default="", pattern=r"^(@[A-Za-z0-9_.]{2,24})?$")
+    """Your TikTok name, such as ``@name``; shown on the Upload page so you post to it."""
     youtube_chunk_mb: int = Field(default=8, ge=1, le=64)
     youtube_api_base: str = "https://www.googleapis.com/youtube/v3"
     youtube_upload_base: str = "https://www.googleapis.com/upload/youtube/v3"

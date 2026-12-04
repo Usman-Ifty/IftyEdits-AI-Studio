@@ -190,9 +190,15 @@ def test_live_and_overlong_videos_are_refused_before_downloading(
 ) -> None:
     fake = FakeDownloader(live=live, duration=duration)
     service.downloader = fake
+    service.settings = service.settings.model_copy(update={"url_max_duration_s": 4 * 3600.0})
     with pytest.raises(SourceDownloadError, match=fragment):
         service.fetch(f"https://youtu.be/{VID}")
     assert fake.downloads == 0
+
+
+def test_a_video_of_any_length_is_accepted_by_default(service: UrlIngestService) -> None:
+    service.downloader = FakeDownloader(duration=99 * 3600.0)
+    assert not service.fetch(f"https://youtu.be/{VID}").reused
 
 
 def test_cancel_during_download_stores_nothing(

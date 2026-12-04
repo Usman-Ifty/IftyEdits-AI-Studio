@@ -152,7 +152,15 @@ code, pre { overflow-wrap: anywhere; white-space: pre-wrap !important; }
   margin: 0 auto; display: block;
 }
 .st-key-live-shot [data-testid="stFullScreenFrame"] > div { width: 100%; }
+.st-key-live-video video {
+  max-height: max(240px, calc(100vh - 30rem)); max-width: 100%; margin: 0 auto; display: block;
+}
+/* The preview video and the export stay side by side, also on a narrow window. */
+.st-key-video-pair [data-testid="stHorizontalBlock"] { flex-direction: row; flex-wrap: nowrap; }
+.st-key-video-pair [data-testid="stColumn"] { min-width: 0; }
 @media (max-width: 640px) {
+  .st-key-video-pair [data-testid="stColumn"]:first-child,
+  .st-key-video-pair [data-testid="stColumn"]:last-child { display: none; }
   /* stacked on a phone: the preview comes first, above the controls */
   [data-testid="stColumn"]:has(.st-key-live-preview) { position: static; order: -1; }
 }

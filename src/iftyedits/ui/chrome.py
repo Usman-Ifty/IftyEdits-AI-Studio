@@ -23,6 +23,8 @@ EDITOR_SECTION = "Edit Short"
 UPLOAD_SECTION = "Upload package"
 PUBLISH_PROJECT_KEY = "publish-project"
 UPLOAD_PROJECT_KEY = "upload-project"
+UPLOAD_CHANNEL_KEY = "up-channel"
+"""The signed-in channel the Upload page read; forgotten when the sign-in changes."""
 
 
 def embedded() -> bool:

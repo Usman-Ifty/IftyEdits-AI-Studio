@@ -610,3 +610,37 @@ def test_a_part_of_a_short_is_shown_differently(
             }
         assert errors["wanted"] <= min(errors.values()) + 0.01, (at, errors)
         assert errors["wanted"] < 15, (at, errors)
+
+
+@pytest.mark.parametrize("name", ["land.mp4", "silent.mp4"])
+def test_joined_shorts_export_as_one_verified_file(
+    make_short: Setup, ffmpeg: str, name: str, settings: Settings
+) -> None:
+    service, project = make_short(name)
+    video_id = service.project(project).video_id
+    service.save_config(project, ShortConfig(start_s=1.0, end_s=4.5))
+    second = service.shorts.create_project(
+        video_id, "test-second", "Second", 5.0, 9.0, ShortConfig(start_s=5.0, end_s=9.0)
+    )
+    joined = service.join([second.id, project], "Both")
+    assert joined.config.total_s == pytest.approx(7.5)
+    assert service.join([second.id, project]).id == joined.id
+    out = _run(service, project=joined.id)
+    props = _probe(out)
+    assert (props["w"], props["h"]) == (1080, 1920)
+    assert props["audio"] is (name != "silent.mp4")
+    assert abs(float(props["duration"]) - 7.5) < 0.4  # type: ignore[arg-type]
+    _decode(ffmpeg, out)
+    work = settings.derived_dir / "shorts" / "work"
+    assert not work.exists() or not list(work.iterdir())
+
+
+def test_shorts_that_overlap_or_repeat_cannot_be_joined(make_short: Setup) -> None:
+    service, project = make_short("land.mp4")
+    video_id = service.project(project).video_id
+    other = service.shorts.create_project(
+        video_id, "test-over", "Over", 6.0, 9.5, ShortConfig(start_s=6.0, end_s=9.5)
+    )
+    for bad in ([project], [project, project], [project, other.id]):
+        with pytest.raises(ShortConfigError):
+            service.join(bad)

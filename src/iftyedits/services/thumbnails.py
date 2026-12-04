@@ -1,8 +1,9 @@
 """Make, keep and list the thumbnails of a Short.
 
-Two makers: a free one (a frame of the Short, a headline and a look, drawn on this computer; a
-text model may choose the words) and a paid Gemini image model. Files live under the derived
-folder, one folder per Short. Which one goes with an upload is saved with the upload choices.
+The owner can add a picture of their own, or use one of two makers: a free one (a frame of the
+Short, a headline and a look, drawn on this computer; a text model may choose the words) and a
+paid Gemini image model. Files live under the derived folder, one folder per Short. Which one
+goes with an upload is saved with the upload choices.
 """
 
 from __future__ import annotations
@@ -183,7 +184,32 @@ class ThumbnailService:
             raise ThumbnailError("The picture from the model could not be read.") from exc
         return self._save(project_id, "gemini", picture, "Check the spelling in the picture.")
 
+    # ------------------------------------------------------------------ the owner's own
+
+    def add_own(self, project_id: int, data: bytes) -> Made:
+        """Keep a copy of the owner's picture, as a JPEG that YouTube accepts.
+
+        The shape is kept; a very large picture is scaled down. The owner's file is only read.
+        """
+        self.shorts.project(project_id)
+        if len(data) > th.OWN_MAX_MB * 1024 * 1024:
+            raise ThumbnailError(f"Choose a picture smaller than {th.OWN_MAX_MB} MB.")
+        try:
+            with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as received:
+                if received.width * received.height > th.OWN_MAX_PIXELS:
+                    raise ThumbnailError("That picture has too many pixels. Make it smaller.")
+                upright = ImageOps.exif_transpose(received).convert("RGBA")
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+            raise ThumbnailError("Use a JPG, PNG or WEBP picture that opens correctly.") from exc
+        picture = Image.new("RGB", upright.size, "black")
+        picture.paste(upright, mask=upright.getchannel("A"))  # transparency becomes black
+        picture.thumbnail((th.OWN_LONG_SIDE, th.OWN_LONG_SIDE), Image.Resampling.LANCZOS)
+        return self._save(project_id, "own", picture, "")
+
+    # ------------------------------------------------------------------ keeping
+
     def _save(self, project_id: int, kind: str, picture: Image.Image, note: str) -> Made:
+        data = _jpeg(picture)
         folder = thumbnail_folder(self.settings, project_id)
         name = f"{kind}-{uuid.uuid4().hex[:12]}.jpg"
         target = assert_safe_output_path(
@@ -194,7 +220,7 @@ class ThumbnailService:
         partial = folder / f".{name}.partial"
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            picture.save(partial, "JPEG", quality=92)
+            partial.write_bytes(data)
             partial.replace(target)
         except OSError as exc:
             partial.unlink(missing_ok=True)
@@ -203,13 +229,23 @@ class ThumbnailService:
         return Made(name, target, note)
 
     def _trim(self, project_id: int, newest: str) -> None:
-        """Remove the oldest generated pictures beyond :data:`KEEP`, never the chosen one."""
+        """Remove the oldest pictures beyond :data:`KEEP`, never the chosen one."""
         chosen = self.publishing.choices(project_id)[0].get("thumbnail", "")
         spare = [n for n in self.listed(project_id) if n not in (chosen, newest)]
         for name in spare[KEEP - 1 :]:
             path = thumbnail_path(self.settings, project_id, name)
             if path is not None:
                 path.unlink(missing_ok=True)
+
+
+def _jpeg(picture: Image.Image) -> bytes:
+    """The picture as a JPEG within YouTube's size limit, at the best quality that fits."""
+    for quality in (92, 85, 75, 65, 50):
+        buffer = io.BytesIO()
+        picture.save(buffer, "JPEG", quality=quality)
+        if buffer.tell() <= th.MAX_BYTES:
+            return buffer.getvalue()
+    raise ThumbnailError("The picture is still larger than 2 MB. Use a smaller one.")
 
 
 def build_thumbnail_service(settings: Settings, conn: sqlite3.Connection) -> ThumbnailService:

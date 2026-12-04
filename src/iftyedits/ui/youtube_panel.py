@@ -19,9 +19,12 @@ from iftyedits.services.youtube_upload import YouTubeUploadService, build_youtub
 from iftyedits.storage.db import open_database
 from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.storage.youtube import UploadRecord
-from iftyedits.ui import notify, theme
+from iftyedits.ui import chrome, notify, theme
 from iftyedits.ui.formatting import human_size, utc_short
 
+PUBLIC_WARNING = (
+    "Public: anyone can watch it once YouTube has processed it, and subscribers may be notified."
+)
 _TONES = {
     yt.DRAFT: "warn",
     yt.APPROVED: "accent",
@@ -81,6 +84,7 @@ def connection_card(settings: Settings) -> None:
             except IftyEditsError as exc:
                 notify.error(exc)
             else:
+                st.session_state.pop(chrome.UPLOAD_CHANNEL_KEY, None)
                 st.rerun()
         return
     st.markdown(theme.pill("Connected", "good"), unsafe_allow_html=True)
@@ -91,6 +95,7 @@ def connection_card(settings: Settings) -> None:
             service2.disconnect()
         finally:
             conn2.close()
+        st.session_state.pop(chrome.UPLOAD_CHANNEL_KEY, None)
         st.rerun()
 
 
@@ -99,8 +104,8 @@ def render(settings: Settings, project_id: int) -> None:
     st.markdown(
         theme.hero(
             "Upload to YouTube (optional)",
-            "Review exactly what will be sent, then approve it. The video is uploaded as "
-            "Private or Unlisted only. The studio never publishes or schedules.",
+            "Review exactly what will be sent, then approve it. The video is uploaded with "
+            "the visibility you chose. The studio never schedules.",
         ),
         unsafe_allow_html=True,
     )
@@ -229,9 +234,12 @@ def _next_hint(ready: bool, can_confirm: bool, label: str, status: str) -> str:
     if status == yt.APPROVED:
         return "Approved. The background worker will start the upload shortly."
     if status == yt.UPLOADING:
-        return "Uploading now. You can cancel; nothing is published either way."
+        return "Uploading now. You can cancel until the whole file has been sent."
     if status == yt.UPLOADED:
-        return "Done. Open it in YouTube Studio to check it and publish it yourself."
+        return (
+            "Done. Open it in YouTube Studio to check it. If it is not public, you publish it "
+            "yourself there."
+        )
     if ready:
         return (
             "Your checklist is confirmed. Press “Review upload details” to see what would be sent."
@@ -277,10 +285,12 @@ def _draft(settings: Settings, service: YouTubeUploadService, record: UploadReco
         key=f"yt-desc-{record.id}",
     )
     st.caption("Search tags: " + (", ".join(d["tags"]) or "none"))
+    after = (
+        PUBLIC_WARNING if d["visibility"] == "public" else "To make it public, use YouTube Studio."
+    )
     st.warning(
         "Nothing has been sent yet. After approval the video is uploaded as "
-        f"{d['visibility']}; you publish it yourself in YouTube Studio. Uploading uses your "
-        "YouTube API quota."
+        f"{d['visibility']}. {after} Uploading uses your YouTube API quota."
     )
     typed = st.text_input(
         f"Type “{yt.APPROVAL_TEXT}” to approve this exact upload",
@@ -332,9 +342,12 @@ def _outcome(settings: Settings, record: UploadRecord) -> None:
     else:
         st.markdown(theme.pill(record.label, _TONES[record.status]), unsafe_allow_html=True)
     if record.status == yt.UPLOADED and record.studio_url:
+        sent = record.details.get("visibility")
+        studio = f"[Open in YouTube Studio]({record.studio_url})"
         st.success(
-            f"Uploaded as {record.details.get('visibility')}. It is NOT public. "
-            f"[Open in YouTube Studio]({record.studio_url}) to check and publish it."
+            f"Uploaded as public. {studio} to confirm it: YouTube may keep it private."
+            if sent == "public"
+            else f"Uploaded as {sent}. It is NOT public. {studio} to check and publish it."
         )
     if record.thumbnail_note:
         if record.thumbnail_note.startswith("Thumbnail not"):

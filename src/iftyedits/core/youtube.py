@@ -4,8 +4,9 @@ Pure functions and data only. Nothing here talks to Google or the disk.
 
 Safety rules encoded here (see docs/YOUTUBE.md):
 
-* Only ``private`` and ``unlisted`` can be uploaded. ``public`` is never offered, so the studio
-  cannot publish; the owner publishes in YouTube Studio.
+* ``private``, ``unlisted`` or ``public`` can be uploaded, as the owner chose and approved it.
+  The studio never makes ``public`` a default, never schedules and never changes the visibility
+  of a video already uploaded.
 * An upload is tied to an approval of the exact file (SHA-256), title, description, tags,
   visibility, audience and destination channel. Changing any of them changes the fingerprint
   and voids the approval.
@@ -24,7 +25,7 @@ SCOPES = (
 )
 """``upload`` creates videos; ``readonly`` only lets us show which channel will receive them."""
 
-ALLOWED_VISIBILITY = ("private", "unlisted")
+ALLOWED_VISIBILITY = ("private", "unlisted", "public")
 DEFAULT_CATEGORY_ID = "22"  # "People & Blogs"
 CATEGORIES = {
     "22": "People & Blogs",
@@ -53,7 +54,7 @@ STATUS_LABELS = {
     DRAFT: "Waiting for your approval",
     APPROVED: "Approved, queued to upload",
     UPLOADING: "Uploading",
-    UPLOADED: "Uploaded (not published by the studio)",
+    UPLOADED: "Uploaded",
     FAILED: "Failed",
     CANCELLED: "Cancelled",
 }
@@ -128,10 +129,7 @@ def validate(details: UploadDetails) -> list[str]:
     if details.category_id not in CATEGORIES:
         problems.append("Choose a category from the list.")
     if details.visibility not in ALLOWED_VISIBILITY:
-        problems.append(
-            "Only Private or Unlisted uploads are supported. The studio never publishes; "
-            "change visibility in YouTube Studio after you have checked the upload."
-        )
+        problems.append("Choose Private, Unlisted or Public. Scheduling is not supported.")
     if details.file_size <= 0 or not details.file_sha256:
         problems.append("There is no finished export file to upload.")
     if not details.file_name.lower().endswith(".mp4"):
@@ -139,6 +137,17 @@ def validate(details: UploadDetails) -> list[str]:
     if not details.channel_id:
         problems.append("No destination channel is known. Connect your YouTube account first.")
     return problems
+
+
+def wrong_channel(expected: str, channel_id: str, channel_title: str) -> str:
+    """Why the signed-in channel may not receive uploads (empty when it may)."""
+    if not expected or channel_id == expected:
+        return ""
+    return (
+        f"YouTube is signed in to “{channel_title or channel_id}” ({channel_id}), not your "
+        f"channel {expected}. Open Settings, then YouTube, press Disconnect, press Connect, and "
+        "pick the right channel on Google's page."
+    )
 
 
 def category_id_for(name: str) -> str:

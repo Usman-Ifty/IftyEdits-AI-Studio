@@ -87,16 +87,23 @@ class _Local:
 
 
 @pytest.mark.parametrize(
-    ("fail", "expected", "local_calls"),
-    [(False, "Written by the model", 0), (True, "Translated here", 1)],
+    ("fail", "expected", "local_calls", "cached_empty", "speech"),
+    [
+        (False, "Written by the model", 0, False, True),
+        (True, "Translated here", 1, False, True),
+        (False, "Written by the model", 0, True, True),  # an empty file was a failed answer
+        (False, None, 0, True, False),  # nothing is said: the empty file is right
+    ],
 )
 def test_ai_subtitles_are_used_and_fall_back_to_this_mac(
     settings: Settings,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fail: bool,
-    expected: str,
+    expected: str | None,
     local_calls: int,
+    cached_empty: bool,
+    speech: bool,
 ) -> None:
     local = _Local()
     target = tmp_path / "english.json"
@@ -118,7 +125,11 @@ def test_ai_subtitles_are_used_and_fall_back_to_this_mac(
     fake = SimpleNamespace(run=lambda *a, **k: None)
     monkeypatch.setattr(service, "transcoder", lambda: fake, raising=False)
     config = ShortConfig(start_s=0.0, end_s=5.0, caption_language="english")
+    if cached_empty:
+        target.write_text("[]", encoding="utf-8")
+        monkeypatch.setattr(service, "segments", lambda *_: ["spoken line"] if speech else [])
     service.make_translation(1, config, tmp_path / "work")
     loaded = load_translation(target)
-    assert loaded is not None and loaded[0].text == expected
+    assert loaded is not None
+    assert [s.text for s in loaded] == ([expected] if expected else [])
     assert local.calls == local_calls

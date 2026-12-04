@@ -74,14 +74,48 @@ again. A dashboard or worker that was already running keeps the old code in memo
 fail with `ImportError` on new pages or job types. Run `iftyedits` commands from the project
 folder (or set `IFTYEDITS_HOME`); from another folder they open a different, empty `data/`.
 
+### Use it from your phone (Tailscale)
+
+The app stays on your Mac. [Tailscale](https://tailscale.com) gives your own devices a private
+address for it. The app has no login, so everyone and every device in your Tailscale network can
+use it. Never enable Tailscale **Funnel**: it puts the address on the public internet.
+
+One-time setup:
+
+1. Install Tailscale on the Mac (`brew install --cask tailscale-app`) and sign in.
+2. Run the command below. If Tailscale says Serve is not enabled, open the link it prints and
+   enable it.
+3. Install Tailscale on the phone and sign in with the same account.
+
+```bash
+/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg 8501
+```
+
+The command prints your address (`https://<mac-name>.<tailnet>.ts.net`). To see it again, run
+`Tailscale serve status` with the same full path. To switch remote access off:
+
+```bash
+/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --https=443 off
+```
+
+For the address to work, the Mac must be on, awake and online, with Tailscale and the app running.
+This command starts the app and stops the Mac sleeping while it runs on the charger:
+
+```bash
+caffeinate -s uv run iftyedits ui
+```
+
+Run it again after a restart. Closing the lid still puts the Mac to sleep. Connect to Google
+(YouTube sign-in) on the Mac itself, because Google sends the answer back to the Mac's own address.
+
 ## 3. The dashboard
 
 ### Navigation
 
-The app is called **IftyClips**. The sidebar shows **Home**, **My Shorts**, **Upload** and
-**Settings**. Turn on **Show all tools** for **Dashboard**, **Import**, **My Videos**, **Clip
-Editor**, **Analytics**, **Processing Queue** and **Guides & Help**. **My Videos** holds the video list
-(Videos tab) and Transcripts; **Clip Editor** holds Review candidates, Edit Short and the upload
+The app is called **IftyClips**. The sidebar shows **Home**, **My Shorts**, **Upload**,
+**Analytics**, **What to Clip** and **Settings**. Turn on **Show all tools** for **Dashboard**,
+**Import**, **My Videos**, **Clip Editor**, **Processing Queue** and **Guides & Help**. **My
+Videos** holds the video list (Videos tab), Transcripts and Join Shorts; **Clip Editor** holds Review candidates, Edit Short and the upload
 package. **Edit** on a candidate opens it in the Edit Short step.
 
 ### Home
@@ -97,6 +131,20 @@ package. **Edit** on a candidate opens it in the Edit Short step.
 3. Press **Get Shorts** and follow the progress bar.
 4. Each finished Short is a card with a score and **Watch**, **Upload**, **Edit** and
    **Delete** buttons.
+
+With AI picking, only moments scored 55 or higher are made, so you may get fewer Shorts than you
+asked for; the run says so. If no moment reaches 55, the best of the video are made and the run
+says that too. When more than 20 moments are found, the leaders are judged a second time against
+each other. The AI reads the words and uses loudness and the replay graph. It cannot see the
+picture or hear a joke, so watch each Short before uploading.
+
+### Joined Shorts
+
+- **At the start:** turn on **Also join the best moments**. One extra Short is made from up to 4 of
+  the best ones (2 minutes at most), best first, the rest in the order they happened.
+- **Later:** open **My Videos → Join Shorts**, choose finished Shorts of one video in the order
+  they should play, and press the join button. Up to 8 parts and 3 minutes in total. Parts may not
+  overlap, and a joined Short cannot be joined again or edited in the Short editor.
 
 Messages appear as notifications in the corner: red for errors, green for success, yellow for
 warnings and blue for information. Errors are not shown as boxes on the page. Home reports only
@@ -135,12 +183,20 @@ app's own scoring. If the model is busy, the app waits up to three and a half mi
 again; if it still cannot answer, Home says so and the app's own scoring picks. Paste the link
 again later for AI picks. No score can promise views. A used-up daily limit is not waited for.
 
-**Long videos and streams.** Above one hour, only up to 16 parts of 150 seconds are downloaded:
-the ones YouTube marks as most replayed, or the loudest ones when there is no replay graph (the
-sound of the whole video is then downloaded first). The parts are joined into one imported video,
-so times in the Short editor and Transcripts refer to that file, not to the original stream (the
-moment boxes on Home use YouTube times). Suggestions that run
-over a join are left out. A stream that is still live is refused.
+**Long videos and streams.** There is no length or size limit. Above one hour, only the most
+promising parts are downloaded: parts of 150 seconds, 8 for every hour of video, at least 16 and
+at most 48 (40 to 120 minutes). About three quarters are the ones YouTube marks as most replayed
+and the rest the loudest ones; with no replay graph all are chosen by loudness. The sound of the
+whole video is downloaded first to measure loudness. The parts are joined into one imported
+video, so times in the Short editor and Transcripts refer to that file, not to the original
+stream (the moment boxes on Home use YouTube times). Suggestions that run over a join are left
+out. A stream that is still live is refused. A longer video takes longer to download and
+transcribe and needs more free disk space. A video downloaded earlier keeps the parts it has.
+
+Up to 120 suggestions are kept per video and the AI model judges all of them, 60 per request, so
+one long video can use two requests of a daily allowance. A moment the app does not suggest or
+download cannot become an automatic Short: ask for it under "Moments you definitely want". No
+method can guarantee the best moments, so watch the Shorts before you upload them.
 
 Each Short starts a few seconds before the moment and ends after the reaction. Shorts made
 earlier keep their old times, framing and texts: delete them and produce the link again to
@@ -314,6 +370,13 @@ of a slider or change a value. Editing a view change moves the preview into that
 the usual view moves it outside every stretch. Its heading says which view you are seeing. Where
 the sides are cut, the picture underneath marks the shown part with a yellow box.
 
+Switch **Picture** to **Play video** above it to watch your changes. The studio then makes a small
+test video of what the controls show now, without saving them, and makes a new one after each
+change. It takes some seconds (10 to 20 for a Short of under two minutes on this Mac; longer when
+new English captions are needed). The player starts just before **Preview at (s)**. Each test
+video stays in `data/derived/shorts/previews/` (about 18 MB for two minutes). Switch back to
+**Picture** for quick adjustments.
+
 - **Time**: start and end in seconds (3 to 180). **Reset time** restores the suggestion.
 - **View**:
   - *Speaker on top, game below*: the talking person's camera takes the top (40% to 46%), the
@@ -326,8 +389,9 @@ the sides are cut, the picture underneath marks the shown part with a yellow box
   - *Fill screen*: cuts the sides. **Follow faces** moves the window with the person (needs
     `uv run iftyedits models download yunet`, 227 KB); **Left to right** places it by hand.
   - **Change the view for part of this Short**: move **Preview at (s)** to the moment and press
-    **Change the view from the preview time**. Set **From (s)** and **To (s)** (seconds from the
-    start of the Short, at least 0.5 apart, no overlaps, up to 20). **Part of the picture** fills
+    **Change the view from the preview time**. Drag the two ends of **Time frame (s)**, or type
+    **From (s)** and **To (s)** (seconds from the start of the Short, at least 0.5 apart, no
+    overlaps, up to 20). The preview shows the end you moved. **Part of the picture** fills
     the screen with the part you choose using **Move left or right**; the yellow box under the
     preview shows it. **Whole picture** shows the complete frame. The switch is instant, and the
     rest of the Short keeps its view. Captions stay at their height. A change stays on the same
@@ -340,8 +404,8 @@ the sides are cut, the picture underneath marks the shown part with a yellow box
   folded away. **Reset everything** is here.
 - **Export Short** makes the finished file in `data/exports/shorts/` and never overwrites an
   earlier one. **Preview video** makes a small test clip. **Save** keeps the settings. The preview
-clip is shown above the exported Short. A video made before your latest changes says so; make it
-again to update it.
+clip and the exported Short are shown side by side. A video made before your latest changes says
+so; make it again to update it.
 
 Faces are only located, never identified, and nothing about them is stored.
 `IFTYEDITS_FACE_FRAMING=false` turns face finding off.
@@ -499,7 +563,7 @@ when you empty the Trash.
   speech tests so far used synthetic voices (Spanish and German included) and generated video;
   no real podcast, sports, slides, noisy-recording or multilingual footage has been run. Clip
   suggestions are scored by explainable signals, not by how entertaining a clip is.
-- Uploading is optional, Private or Unlisted only, one approval per Short, and has not been verified
+- Uploading is optional, one approval per Short, and Public upload has not been verified
   with a real upload.
   AI drafting of metadata and reviews needs an optional model; without it you write them. HDR video is not tone-mapped. Automatic
   framing follows faces (with the face model) or image detail; it does not know who is speaking
@@ -534,10 +598,33 @@ or shows the Dashboard welcome card.
 
 ## Analytics (optional)
 
-**Analytics** shows how your uploaded Shorts perform. It only reads from YouTube.
+**Analytics** shows how your channel and your uploaded Shorts perform. It only reads from
+YouTube. Connect your account in Settings first (same connection as uploading). It has three tabs.
 
-1. Connect your account in Settings (same connection as uploading).
-2. Uploads made by the studio appear by themselves. For a Short you uploaded by hand, open **Add a
+### Reach
+
+Choose the period and press **Refresh from YouTube** (up to a minute). You see:
+
+- **Is YouTube pushing your Shorts?** Over the last 7 reported days: *Yes* when at least half of
+  the views came from the Shorts feed, home or suggested videos; *Partly* from 15%; *No* below
+  that or under 20 views. These are the studio's rules. YouTube publishes no official signal.
+- Views per day (all, and from the Shorts feed), watch hours, subscribers gained, where viewers
+  found you, subscribers against new people, countries, the words people searched before watching
+  you, and a verdict for each of the newest 25 videos.
+
+Charts, countries and search words need **Allow detailed analytics** (on the Videos tab). YouTube
+reports run a few days late. "Viewed vs swiped away" is only in YouTube Studio.
+
+### Best upload time
+
+Compares the early views (publish day and the next) of your public videos by time of day and by
+weekday. A best time is named only when two groups hold at least 5 videos each. Until then, **Times
+to try** shows 19:00 in the countries that watch you most, converted to your computer's time. That
+is a starting guess. YouTube gives apps no figure for when your viewers are online.
+
+### Videos
+
+1. Uploads made by the studio appear by themselves. For a Short you uploaded by hand, open **Add a
    video you uploaded yourself**, paste its link, and pick the Short it came from if you know it.
 3. Press **Refresh numbers**. Views, likes and comments are lifetime totals at that moment. Only
    videos on your connected channel are read; others are reported and skipped.
@@ -558,6 +645,18 @@ video deletes its stored numbers. If you reconnect in Settings, allow detailed a
 
 The same is available as `iftyedits analytics [list|add|refresh]`.
 
+## What to Clip
+
+Search YouTube for a topic (for example `GTA 6 stream highlights`), for the last 1, 7 or 30 days.
+Filters: long videos only, and Creative Commons only. The page ranks the creators and the videos
+rising fastest among the 50 most viewed results, shows words their titles and tags share, and
+lists the searches that led viewers to your channel. YouTube gives apps no search-volume figures,
+so use the Google Trends and YouTube Studio links for what people type. Each press uses one of
+100 searches allowed per day.
+
+A popular video is not free to reuse. Get the creator's permission or use a licence that allows it.
+The Creative Commons label is the uploader's own claim.
+
 ## Upload package (Phase 6)
 
 Open **Clip Editor → Upload package**, or **My Shorts → Review upload package**. Pick a
@@ -575,6 +674,21 @@ service has a daily limit: with fallback models set (`IFTYEDITS_LLM_FALLBACK_MOD
 message says when the limit resets. The studio never uploads. "Ready for upload (you confirmed)" only means
 you finished the checklist; it is not legal or policy clearance. Details: [PUBLISHING.md](PUBLISHING.md).
 
+## Posting to TikTok
+
+The studio does not post to TikTok. It prepares the post and you upload it.
+
+1. Open **Upload**, choose **TikTok** at the top and pick the Short.
+2. Optional: **Write the caption with AI**. TikTok has one caption, made here from the title,
+   description and hashtags (at most 2,200 characters). Edit it as you like.
+3. Press **Save the video file**, or drag the file from the folder shown.
+4. Copy the caption from the box with its copy button.
+5. **Open TikTok upload page**, check that your account is signed in, add the file, paste the
+   caption, choose who can watch and press **Post**.
+
+A source marked restricted is not offered. Set `IFTYEDITS_TIKTOK_HANDLE=@name` in `.env` to see
+which account to post to. The studio keeps no record of TikTok posts.
+
 ## Uploading to YouTube (optional, Phase 7)
 
 Settings → YouTube explains the one-time setup (an OAuth client file from Google Cloud).
@@ -582,28 +696,55 @@ Settings → YouTube explains the one-time setup (an OAuth client file from Goog
 ### One screen: the Upload page
 
 Once connected, open **Upload** (or **Upload** on a Home card, or **Upload to YouTube** in My
-Shorts) and pick a Short. The page is laid out like YouTube's upload screen, with a preview beside
-the form. Title, description and hashtags are filled in from your saved text, from Claude when
-connected, or otherwise from the names of the Short and the video; **Show more** holds the tags and
-the category. Change anything you like. A thumbnail is optional (see below). Public and
-scheduling are not available. Then:
+Shorts) and pick a Short. The page asks only for what YouTube asks:
 
-1. Answer **Source rights** and tick that the details are accurate. This is asked once per source
-   video. Unverified statuses need a second acknowledgement.
-2. Choose whether the video is made for kids. Visibility starts at **Private**.
-3. Watch the video and tick the review statement.
-4. Check **Exactly what will be sent** (channel, file, SHA-256, title, description, tags,
-   visibility, audience, thumbnail) and press **Approve and upload**.
+1. **Title** and **Description**, already filled in from your saved text, from your AI model when
+   connected, or from the names of the Short and the video. **Show more** holds hashtags, tags and
+   category.
+2. **Thumbnail**, optional (see below).
+3. **Made for kids**: yes or no. This is never chosen for you.
+4. **Visibility**: Private, Unlisted or Public. The page starts on Private (or Unlisted if you
+   saved that); Public is never preselected, so you choose it for each upload. A public Short can
+   be watched by anyone once YouTube has processed it, and subscribers may be notified. YouTube
+   may keep an upload from an unverified Google API project private; check in YouTube Studio.
+   Scheduling is not available. Changing a video already uploaded is done in YouTube Studio.
 
-Pressing the button is your approval. Nothing is chosen or ticked for you: only Private and
-answers you saved earlier are filled in, and the review statement always starts unticked. If
-anything differs from what was shown, the upload is refused and you check again. Content review
-flags that are still open must be resolved on the Upload package page first. The checks, channel
-reading and background upload are the same as below. Make the video public in YouTube Studio.
+Check **Exactly what will be sent** (channel, file, SHA-256, title, description, tags, visibility,
+audience, thumbnail) and press **Approve and upload**.
+
+Pressing the button is your approval, and it confirms the sentence shown above it: you watched the
+video, checked its words, text, language and any disclosures it needs, and may use the source
+video. There are no separate boxes for these. The studio does not verify rights. If you never
+saved a rights record for the video, pressing the button saves it as it stands (for example
+"Permission unknown") and marks that you accepted it; it never changes the status to a cleared one.
+
+The button stays off when:
+
+- YouTube is signed in to a channel other than the one in `IFTYEDITS_YOUTUBE_CHANNEL_ID`
+  (Settings → YouTube → Disconnect, then Connect, and pick your channel on Google's page);
+- the Short changed after its last export (press **Export it now** on this page, then watch it);
+- the source is marked restricted, lacks a source name, or lacks required evidence or credit (fix
+  it on the Upload package page: switch on **Show all tools**, then open **Clip Editor**);
+- content review flags are still open (resolve them on the same page);
+- the exact video was uploaded before and **Upload again** is not ticked.
+
+If anything differs from what was shown, the upload is refused and you check again. The checks,
+channel reading and background upload are the same as below.
 
 ### Thumbnail
 
-The **Thumbnail** box on the Upload page makes a vertical picture for the Short.
+The **Thumbnail** box on the Upload page adds your own picture or makes one.
+
+**Your own picture** (JPG, PNG or WEBP, up to 20 MB):
+
+- Press **Upload** in the box, or drag the file onto it.
+- Or copy a picture, click the **Or paste a copied picture here** box, press Cmd+V, then Enter.
+
+It is selected at once. The studio keeps a JPEG copy of the same shape, scaled to at most 1920
+pixels on the long side and 2 MB (YouTube's limit). Transparent areas become black. Your file is
+not changed.
+
+**Make one for me instead** opens the two makers:
 
 1. Optionally pick a suggestion (Shocked, Mystery, Funny, Big moment, Clean) or press **Ideas for
    this Short (AI)**. The choice fills **Your prompt (optional)**, which you can edit or write
@@ -620,8 +761,9 @@ The **Thumbnail** box on the Upload page makes a vertical picture for the Short.
      a restart. The free Gemini key cannot draw pictures. Every press is billed to that key, and
      sends the frame, your prompt, the headline and the title to Google. Check the spelling in the
      result.
-4. Pick one under **Thumbnail to send with the upload**, or **No thumbnail**. **Download** saves a
-   copy. The newest eight and the chosen one are kept per Short.
+4. Under the box, pick one under **Thumbnail to send with the upload**, or **No thumbnail**.
+   **Download this picture** saves a copy. The newest eight and the chosen one are kept per Short,
+   your own pictures included.
 
 The chosen picture appears in **Exactly what will be sent** and is part of your approval: if it
 changes afterwards, nothing is uploaded. After the video upload, the studio waits for YouTube to
@@ -634,6 +776,6 @@ has been tested only against a local stand-in, not your real channel.
 
 When the checklist is confirmed, **Clip Editor → Upload package → YouTube → Review upload details**
 shows the exact channel, file, title, description, tags and visibility. Type `I approve this upload` to
-queue it. It uploads as Private or Unlisted only; open it in YouTube Studio to check and publish it
+queue it. It uploads with the visibility you chose; open it in YouTube Studio to check it
 yourself. Change anything after reviewing and you must review again. Without setup, use the Package
 tab to copy everything by hand. Details: [YOUTUBE.md](YOUTUBE.md).

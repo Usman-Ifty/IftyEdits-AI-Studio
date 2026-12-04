@@ -16,6 +16,7 @@ Any failure removes the partial file and records the error; earlier exports are 
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -45,6 +46,7 @@ from iftyedits.adapters.short_render import (
     VerifiedOutput,
     build_args,
     extract_frame,
+    join_args,
     pick_encoder,
     verify_output,
     write_caption_assets,
@@ -93,8 +95,10 @@ from iftyedits.core.protocols import (
 )
 from iftyedits.core.shorts import (
     CAPTIONS_ENGLISH,
+    JOIN_PREFIX,
     MANUAL_PREFIX,
     MIN_FACECAM_SIDE,
+    CropGeometry,
     ShortConfig,
     compute_crop,
     validate_range,
@@ -421,6 +425,38 @@ class ShortService:
         config = ShortConfig(start_s=start, end_s=end).validate(info.duration_s)
         return self.shorts.create_project(video_id, key, title, start, end, config)
 
+    def join(self, project_ids: Sequence[int], title: str = "") -> ShortProject:
+        """One Short that plays these Shorts of one video one after another, in this order,
+        each as it is set up now. The same choice gives the same joined Short."""
+        if len(set(project_ids)) != len(project_ids) or len(project_ids) < 2:
+            raise ShortConfigError("Choose at least two different Shorts to join")
+        chosen = [self.project(project_id) for project_id in project_ids]
+        video_id = chosen[0].video_id
+        if any(p.video_id != video_id for p in chosen):
+            raise ShortConfigError("Only Shorts cut from the same video can be joined")
+        if any(p.config.then for p in chosen):
+            raise ShortConfigError("A joined Short cannot be joined again")
+        spans = sorted((p.config.start_s, p.config.end_s) for p in chosen)
+        if any(a[1] > b[0] + 0.05 for a, b in pairwise(spans)):
+            raise ShortConfigError("Two of these Shorts show the same seconds of the video")
+        first = chosen[0].config
+        rest = tuple(
+            replace(
+                p.config, output=first.output, audio=replace(p.config.audio, keep=first.audio.keep)
+            )
+            for p in chosen[1:]
+        )
+        described = "|".join(f"{p.config.start_s:.2f}-{p.config.end_s:.2f}" for p in chosen)
+        key = f"{JOIN_PREFIX}{hashlib.sha256(described.encode()).hexdigest()[:16]}"
+        existing = self.shorts.find_project(video_id, key)
+        if existing is not None:
+            return existing
+        config = replace(first, then=rest).validate(self.source_info(video_id).duration_s)
+        name = title.strip() or f"Best of: {chosen[0].title}"
+        return self.shorts.create_project(
+            video_id, key, name[:100], config.start_s, config.end_s, config
+        )
+
     def project(self, project_id: int) -> ShortProject:
         """A project by id."""
         project = self.shorts.get_project(project_id)
@@ -497,8 +533,9 @@ class ShortService:
         if not self.translates(video_id, config):
             return
         target = self.translation_path(video_id, config)
-        if load_translation(target) is not None:
-            return
+        kept = load_translation(target)
+        if kept or (kept is not None and not self.segments(video_id, config.start_s, config.end_s)):
+            return  # an empty file for a clip with speech is a failed answer: translate again
         if not any(s.codec_type == "audio" for s in self.videos.streams(video_id)):
             return
         transcript = self.transcripts.current(video_id)
@@ -863,9 +900,17 @@ class ShortService:
         return True
 
     def request_render(
-        self, project_id: int, kind: str, *, force: bool = False, queue_job: bool = True
+        self,
+        project_id: int,
+        kind: str,
+        *,
+        force: bool = False,
+        queue_job: bool = True,
+        config: ShortConfig | None = None,
     ) -> RenderRequest:
         """Queue a preview or export of the project's current settings.
+
+        ``config`` renders those settings instead, without saving them to the project.
 
         An identical request that is queued or running is reused (no duplicate work). An
         identical *finished* preview is reused too; an identical finished export is reused
@@ -877,7 +922,7 @@ class ShortService:
         video = self._video(project.video_id)
         info = self.source_info(project.video_id)
         self.original_path(video)
-        config = project.config.validate(info.duration_s)
+        config = (config or project.config).validate(info.duration_s)
         self.sync_renders(project_id)
         digest = config.config_hash(video_sha256=video.sha256, kind=kind, has_audio=info.has_audio)
         active = self.shorts.find_active(project_id, kind, digest)
@@ -979,14 +1024,25 @@ class ShortService:
         preview = render.kind == KIND_PREVIEW
         size = PREVIEW_SIZE if preview else config.output.size
         crop = compute_crop(info.width, info.height, config.crop_position, out_size=size)
-        if config.captions.enabled and self.translates(video.id, config):
-            progress(0.01, "Translating the speech into English")
-            self.make_translation(video.id, config, self._safe(work), cancel)
-        progress(0.02, "Preparing captions")
-        cues = self.cues(video.id, config)
-        assets: CaptionAssets | None = write_caption_assets(
-            cues, config.captions, (crop.out_w, crop.out_h), config.duration_s, self._safe(work)
-        )
+        pieces = config.pieces
+        prepared: list[tuple[ShortConfig, CropGeometry, CaptionAssets | None]] = []
+        cue_count = 0
+        for index, piece in enumerate(pieces):
+            if piece.captions.enabled and self.translates(video.id, piece):
+                progress(0.01, "Translating the speech into English")
+                self.make_translation(video.id, piece, self._safe(work), cancel)
+            progress(0.02, "Preparing captions")
+            cues = self.cues(video.id, piece)
+            cue_count += len(cues)
+            frame = compute_crop(info.width, info.height, piece.crop_position, out_size=size)
+            assets: CaptionAssets | None = write_caption_assets(
+                cues,
+                piece.captions,
+                (frame.out_w, frame.out_h),
+                piece.duration_s,
+                self._safe(work / f"part_{index}" if config.then else work),
+            )
+            prepared.append((piece, frame, assets))
         directory = self._safe(
             self.settings.derived_dir / SHORTS_DIR / "previews"
             if preview
@@ -1000,26 +1056,43 @@ class ShortService:
         caps = transcoder.capabilities()
         hardware = bool(caps.h264 and caps.h264.hardware)
         encoder = pick_encoder(self.settings.export_encoder, hardware)
-        duration = config.duration_s
+        duration = config.total_s
+        keep_audio = info.has_audio and config.audio.keep
 
         def encode(choice: EncodeChoice) -> None:
-            args = build_args(
-                config,
-                source=source,
-                output=partial,
-                crop=crop,
-                source_fps=info.fps,
-                has_audio=info.has_audio,
-                captions=assets,
-                encoder=choice,
-                preview=preview,
-                limiter="alimiter" in caps.filters,
-            )
+            done = 0.0
+            files: list[Path] = []
+            for index, (piece, frame, assets) in enumerate(prepared):
+                target = self._safe(work / f"part_{index}.mp4") if config.then else partial
+                args = build_args(
+                    piece,
+                    source=source,
+                    output=target,
+                    crop=frame,
+                    source_fps=info.fps,
+                    has_audio=info.has_audio,
+                    captions=assets,
+                    encoder=choice,
+                    preview=preview,
+                    limiter="alimiter" in caps.filters,
+                )
 
-            def on_seconds(seconds: float) -> None:
-                progress(0.05 + ENCODE_SHARE * min(seconds / duration, 1.0), "Rendering")
+                def on_seconds(
+                    seconds: float, before: float = done, length: float = piece.duration_s
+                ) -> None:
+                    share = (before + min(seconds, length)) / duration
+                    progress(0.05 + ENCODE_SHARE * min(share, 1.0), "Rendering")
 
-            transcoder.run(args, progress=on_seconds, cancel=cancel, redact=(source, partial))
+                transcoder.run(args, progress=on_seconds, cancel=cancel, redact=(source, target))
+                done += piece.duration_s
+                files.append(target)
+            if config.then:
+                listing = self._safe(work / "parts.txt")
+                transcoder.run(
+                    join_args(files, listing, partial, audio=keep_audio),
+                    cancel=cancel,
+                    redact=(partial,),
+                )
 
         try:
             progress(0.05, "Rendering")
@@ -1037,7 +1110,7 @@ class ShortService:
                 partial,
                 expect_size=(crop.out_w, crop.out_h),
                 expect_duration_s=duration,
-                expect_audio=info.has_audio and config.audio.keep,
+                expect_audio=keep_audio,
                 prober=self.prober,
                 ffmpeg=transcoder,
             )
@@ -1066,7 +1139,7 @@ class ShortService:
             partial.unlink(missing_ok=True)
             raise
         progress(1.0, "Done")
-        return RenderReport(render.id, final, verified, encoder.name, len(cues))
+        return RenderReport(render.id, final, verified, encoder.name, cue_count)
 
     def _check_space(self, directory: Path) -> None:
         free = shutil.disk_usage(directory).free

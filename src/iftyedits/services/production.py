@@ -24,7 +24,7 @@ from iftyedits.core.clip_models import ClipCandidate, ClipDecision
 from iftyedits.core.errors import ClipAnalysisError, IftyEditsError, JobCancelledError
 from iftyedits.core.highlights import crosses_join
 from iftyedits.core.models import StoredSegment
-from iftyedits.core.moments import Limits, part_around, separate, widen
+from iftyedits.core.moments import Limits, joined_order, part_around, separate, widen
 from iftyedits.core.protocols import CancelToken
 from iftyedits.core.shorts import (
     CAPTION_LANGUAGES,
@@ -64,6 +64,9 @@ HEAT_WEIGHT = 15.0
 """Most points a "most replayed" stretch adds to the studio's own score when no AI ranked."""
 HOT = 0.6
 """Replay level from which the AI is told that viewers replayed a moment."""
+JOIN_MAX_S = 120.0
+"""Longest joined Short made automatically."""
+JOIN_MAX_PARTS = 4
 AI_UNAVAILABLE = (
     "The AI could not rank the moments (busy or over its limit), so the app picked them with "
     "its own scoring. Paste the link again later for AI picks; nothing is downloaded again."
@@ -96,12 +99,16 @@ class ProductionOptions:
     """Moments that must become Shorts: a time range ("2:47:10 - 2:48:30") or words said."""
     only_wanted: bool = False
     """Make just those moments, with no automatic picks."""
+    min_ai_score: float = 55.0
+    """When the AI ranked and some moments reach this score, weaker ones are not made."""
+    join_best: bool = False
+    """Also make one longer Short that plays the best moments one after another."""
 
     def validate(self) -> ProductionOptions:
         """Raise ``ValueError`` for settings that cannot work."""
         if not 1 <= self.max_clips <= 50:
             raise ValueError("Choose between 1 and 50 clips")
-        if not 0 <= self.min_score <= 100:
+        if not 0 <= self.min_score <= 100 or not 0 <= self.min_ai_score <= 100:
             raise ValueError("The minimum score must be between 0 and 100")
         if not 0 < self.min_duration_s <= self.max_duration_s <= 180:
             raise ValueError("Clip length limits must satisfy 0 < min <= max <= 180 seconds")
@@ -136,6 +143,8 @@ class ProductionOptions:
             "caption_language": self.caption_language,
             "wanted": list(self.wanted),
             "only_wanted": self.only_wanted,
+            "min_ai_score": self.min_ai_score,
+            "join_best": self.join_best,
         }
 
     @classmethod
@@ -325,6 +334,12 @@ def select_candidates(
         <= c.effective_end_s - c.effective_start_s
         <= options.max_duration_s
     ]
+    if any(scores.get(c.key, -1) >= options.min_ai_score for c in usable):
+        usable = [
+            c
+            for c in usable
+            if c.decision is ClipDecision.FAVORITE or scores.get(c.key, -1) >= options.min_ai_score
+        ]
     usable.sort(
         key=lambda c: (
             c.decision is not ClipDecision.FAVORITE,
@@ -513,6 +528,7 @@ class ProductionService:
 
         found: list[ClipCandidate] = []
         chosen: list[ClipCandidate] = []
+        scores: Mapping[str, int] = {}
         ranges: Mapping[str, tuple[float, float]] = {}
         names: Mapping[str, str] = {}
         note = ""
@@ -527,7 +543,6 @@ class ProductionService:
             whole = [
                 c for c in found if not crosses_join(edges, c.effective_start_s, c.effective_end_s)
             ]
-            scores: Mapping[str, int] = {}
             if self.rank and whole:
                 progress(min(0.999, offset), "Choosing the best moments")
                 scores = self.rank(video_id, whole)
@@ -542,6 +557,16 @@ class ProductionService:
                  if m.video_id == video_id],
             )  # fmt: skip
             names = self.titles(video_id) if self.titles else {}
+            if scores and chosen and len(chosen) < options.max_clips:
+                note = (
+                    f"Only {len(chosen)} moment(s) were strong enough; weaker ones were left out."
+                )
+            if (
+                scores
+                and chosen
+                and max(scores.get(c.key, 0) for c in chosen) < (options.min_ai_score)
+            ):
+                note = "The AI found no strong moment in this video. These are the best of it."
             if chosen and self.bounds and not options.review_only:
                 progress(min(0.999, offset), "Finding where each Short should start and end")
                 ranges = self.bounds(video_id, chosen, options.max_duration_s)
@@ -595,7 +620,75 @@ class ProductionService:
                 )
             )
             render((index + 1) / len(clips), label)
+        if options.join_best:
+            check()
+            render(1.0, "Joining the best moments")
+            made = [
+                (clip, float(scores.get(clip.key, clip.score)), outcome)
+                for clip, outcome in zip(clips, outcomes[len(failed) :], strict=True)
+            ]
+            joined = self._join_best(final_id, made, render, cancel)
+            if isinstance(joined, str):
+                note = f"{note} {joined}".strip()
+            else:
+                outcomes.append(joined)
         return ProductionReport(final_id, tuple(outcomes), len(found), note)
+
+    def _join_best(
+        self,
+        video_id: int,
+        made: Sequence[tuple[Clip, float, ClipOutcome]],
+        progress: Progress,
+        cancel: CancelToken | None,
+    ) -> ClipOutcome | str:
+        """One Short out of the best finished ones, or why there is none."""
+        try:
+            parts = []
+            for clip, score, outcome in made:
+                if outcome.status != STATUS_SUCCEEDED or clip.video_id != video_id:
+                    continue
+                project = self.shorts.open_project(video_id, clip.key)
+                config = project.config
+                parts.append((project.id, score, config.start_s, config.end_s))
+            ids = joined_order(parts, JOIN_MAX_S, JOIN_MAX_PARTS)
+            if not ids:
+                return (
+                    f"No joined Short: two finished moments must fit in {JOIN_MAX_S:.0f} seconds."
+                )
+            joined = self.shorts.join(ids)
+            config = joined.config
+            outcome = ClipOutcome(
+                0, joined.candidate_key, joined.title, 0.0, config.start_s,
+                config.start_s + config.total_s, STATUS_FAILED,
+            )  # fmt: skip
+            request = self.shorts.request_render(joined.id, KIND_EXPORT, queue_job=False)
+            if not request.created and request.render.active:
+                return "The joined Short is already being made."
+            report = self.shorts.run_render(
+                request.render.id,
+                progress=lambda _fraction, message: progress(1.0, f"Joining: {message}"),
+                cancel=cancel,
+            )
+        except JobCancelledError:
+            raise
+        except IftyEditsError as exc:
+            logger.warning("Joined Short failed: %s", exc)
+            return f"The joined Short could not be made: {exc}"
+        if self.describe is not None:
+            try:
+                self.describe(joined.id)
+            except Exception as exc:  # upload text is optional; the export is finished
+                logger.warning("Upload text for the joined Short skipped: %s", exc)
+        out = report.verified
+        return replace(
+            outcome,
+            status=STATUS_SUCCEEDED,
+            output=str(report.output_path),
+            width=out.width,
+            height=out.height,
+            duration_s=out.duration_s,
+            has_audio=out.has_audio,
+        )
 
     def _asked(
         self,

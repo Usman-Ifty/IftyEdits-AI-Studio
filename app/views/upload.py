@@ -1,4 +1,7 @@
-"""Upload: one screen per Short, then one approval. Private or Unlisted only."""
+"""Upload: what YouTube asks, on one screen per Short, then one approval.
+
+TikTok has its own view of the same page: the file and caption to post there by hand.
+"""
 
 from __future__ import annotations
 
@@ -11,22 +14,24 @@ from iftyedits.core import metadata as md
 from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
 from iftyedits.core import thumbnails as th
+from iftyedits.core import tiktok as tt
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import IftyEditsError
-from iftyedits.core.rights import Rights
-from iftyedits.services.quick_upload import STATEMENT, Choices, QuickUploadService, rights_confirmed
+from iftyedits.services.publishing import PublishingService
+from iftyedits.services.quick_upload import CONFIRMATION, Choices, QuickUploadService
+from iftyedits.services.shorts import build_short_service
 from iftyedits.services.thumbnails import ThumbnailService, build_thumbnail_service
 from iftyedits.services.youtube_upload import build_youtube_service
 from iftyedits.storage.db import open_database
 from iftyedits.storage.originals import is_within
-from iftyedits.storage.shorts import ShortRepository
+from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRepository
 from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.ui import chrome, notify, theme, youtube_panel
 from iftyedits.ui.formatting import escape_markdown, human_size
 from iftyedits.ui.shorts import clock
 
 settings = Settings.from_env()
-CHANNEL_KEY = "up-channel"
+CHANNEL_KEY = chrome.UPLOAD_CHANNEL_KEY
 AUDIENCE_LABELS = {
     "for_kids": "Yes, it's made for kids",
     "not_for_kids": "No, it's not made for kids",
@@ -34,72 +39,13 @@ AUDIENCE_LABELS = {
 VISIBILITY_NOTES = {
     "private": "Only you can watch the video",
     "unlisted": "Anyone with the link can watch the video",
+    "public": "Everyone can watch the video",
 }
 
 st.markdown(
-    theme.hero("Upload Short", "Check the details, then approve. Private or Unlisted only."),
+    theme.hero("Upload Short", "Check the details, then approve."),
     unsafe_allow_html=True,
 )
-
-
-def _rights_fields(video_id: int, saved: Rights) -> tuple[Rights, bool, bool]:
-    """The few rights questions needed once per source video.
-
-    Returns the record, whether the owner ticked it as accurate, and whether a status was chosen.
-    """
-    keys = list(rt.STATUSES)
-    key = f"up-r-{video_id}"
-    status = st.selectbox(
-        "May you use this video?",
-        keys,
-        index=keys.index(saved.status) if rights_confirmed(saved) else None,
-        format_func=lambda k: rt.STATUSES[k],
-        placeholder="Choose one",
-        key=f"{key}-status",
-    )
-    left, right = st.columns(2)
-    title = left.text_input("Source title", saved.source_title, key=f"{key}-title")
-    creator = right.text_input("Creator / channel", saved.creator, key=f"{key}-creator")
-    link = st.text_input("Source link", saved.source_url, key=f"{key}-link")
-    evidence = saved.evidence
-    if status in rt.EVIDENCE_REQUIRED:
-        evidence = st.text_area(
-            "Evidence (the message, license or link that allows it)",
-            saved.evidence,
-            key=f"{key}-evidence",
-        )
-    credit = st.text_input(
-        "Credit line (optional, added to the description)",
-        saved.attribution_text,
-        key=f"{key}-credit",
-    )
-    confirmed = st.checkbox(
-        "These rights details are accurate. This applies to every Short from this video.",
-        key=f"{key}-confirm",
-    )
-    st.caption(rt.NOT_LEGAL_ADVICE)
-    return (
-        Rights(
-            status=status or rt.UNKNOWN,
-            source_type=saved.source_type,
-            source_title=title,
-            creator=creator,
-            source_url=link,
-            source_id=saved.source_id,
-            owner=saved.owner,
-            license_type=saved.license_type,
-            license_url=saved.license_url,
-            evidence=evidence,
-            permission_notes=saved.permission_notes,
-            attribution_required=saved.attribution_required,
-            attribution_text=credit,
-            commercial_use=saved.commercial_use,
-            derivatives_allowed=saved.derivatives_allowed,
-            expires_on=saved.expires_on,
-        ),
-        confirmed and status is not None,
-        status is not None,
-    )
 
 
 def _text_keys(project_id: int) -> tuple[str, str, str, str]:
@@ -123,9 +69,8 @@ def _use_suggestion(choice_key: str, prompt_key: str) -> None:
         st.session_state[prompt_key] = th.SUGGESTIONS.get(chosen, chosen)
 
 
-def _thumbnail_box(maker: ThumbnailService, project_id: int, length_s: float, saved: str) -> str:
-    """Make and choose the thumbnail. Returns the chosen name, empty for none."""
-    st.markdown("### Thumbnail")
+def _make_thumbnail(maker: ThumbnailService, project_id: int, length_s: float) -> None:
+    """The free and the Gemini maker, for owners who have no picture of their own."""
     prompt_key = f"up-tp-{project_id}"
     chosen_key = f"up-thumb-{project_id}"
     pick_key = f"up-ts-{project_id}"
@@ -216,6 +161,55 @@ def _thumbnail_box(maker: ThumbnailService, project_id: int, length_s: float, sa
             st.session_state[chosen_key] = made.name
             if made.note:
                 notify.info(made.note)
+
+
+def _add_own(maker: ThumbnailService, project_id: int, data: bytes) -> None:
+    """Keep the owner's picture and select it."""
+    try:
+        made = maker.add_own(project_id, data)
+    except IftyEditsError as exc:
+        notify.error(exc)
+    else:
+        st.session_state[f"up-thumb-{project_id}"] = made.name
+
+
+def _own_thumbnail(maker: ThumbnailService, project_id: int) -> None:
+    """Choose, drop or paste a picture made elsewhere."""
+    seen_key = f"up-own-seen-{project_id}"
+    chosen = st.file_uploader(
+        "Your own thumbnail (JPG, PNG or WEBP)",
+        type=list(th.OWN_TYPES),
+        max_upload_size=th.OWN_MAX_MB,
+        key=f"up-own-{project_id}",
+    )
+    if chosen is not None and st.session_state.get(seen_key) != chosen.file_id:
+        st.session_state[seen_key] = chosen.file_id  # each file is added once
+        _add_own(maker, project_id, chosen.getvalue())
+    pasted = st.chat_input(
+        "Or paste a copied picture here (Cmd+V), then press Enter",
+        accept_file=True,
+        file_type=list(th.OWN_TYPES),
+        max_upload_size=th.OWN_MAX_MB,
+        key=f"up-paste-{project_id}",
+    )
+    if pasted is not None:
+        if pasted.files:
+            _add_own(maker, project_id, pasted.files[0].getvalue())
+        else:
+            notify.error("No picture was pasted. Copy the picture itself, then paste it here.")
+
+
+def _thumbnail_label(name: str) -> str:
+    return {"own": "yours", "gemini": "Gemini"}.get(name.split("-", 1)[0], "free")
+
+
+def _thumbnail_box(maker: ThumbnailService, project_id: int, length_s: float, saved: str) -> str:
+    """Add or make the thumbnail and choose it. Returns the chosen name, empty for none."""
+    st.markdown("### Thumbnail")
+    chosen_key = f"up-thumb-{project_id}"
+    _own_thumbnail(maker, project_id)
+    with st.expander("Make one for me instead"):
+        _make_thumbnail(maker, project_id, length_s)
     names = maker.listed(project_id)
     if not names:
         return ""
@@ -226,7 +220,7 @@ def _thumbnail_box(maker: ThumbnailService, project_id: int, length_s: float, sa
     labels = {"": "No thumbnail"}
     for number, (column, name) in enumerate(zip(st.columns(4), shown, strict=False), start=1):
         path = thumbnail_path(maker.settings, project_id, name)
-        labels[name] = f"{number} ({'Gemini' if name.startswith('gemini') else 'free'})"
+        labels[name] = f"{number} ({_thumbnail_label(name)})"
         if path is not None:
             column.image(str(path), caption=labels[name], width="stretch")
     options = ["", *shown]
@@ -246,6 +240,153 @@ def _thumbnail_box(maker: ThumbnailService, project_id: int, length_s: float, sa
             "Download this picture", path.read_bytes(), file_name=path.name, mime="image/jpeg"
         )
     return chosen
+
+
+def _export_again(project_id: int) -> None:
+    """Shown when the export is out of date: make a new one without leaving the page."""
+
+    @st.fragment(run_every=2)
+    def block() -> None:
+        wait_key = f"up-exporting-{project_id}"
+        with closing(open_database(settings.db_path)) as conn:
+            shorts = build_short_service(settings, conn)
+            shorts.sync_renders(project_id)
+            exports = shorts.shorts.list_renders(project_id, KIND_EXPORT)
+        if any(r.active for r in exports):
+            st.session_state[wait_key] = True
+            st.info("Exporting. This page updates when it is ready.")
+            return
+        if st.session_state.pop(wait_key, False):
+            st.rerun()  # the export ended: read the page again
+        st.warning("You changed this Short after its last export. The video above is the old one.")
+        if exports and exports[0].status == "failed":
+            st.error(f"The last export failed: {exports[0].error}")
+        if st.button(
+            "Export it now",
+            type="primary",
+            icon=":material/movie:",
+            key=f"up-export-{project_id}",
+        ):
+            try:
+                with closing(open_database(settings.db_path)) as conn:
+                    build_short_service(settings, conn).request_render(
+                        project_id, KIND_EXPORT, force=True
+                    )
+            except IftyEditsError as exc:
+                notify.error(exc)
+            else:
+                st.session_state[wait_key] = True
+                st.rerun()
+
+    block()
+
+
+def _pick(projects: dict[int, ShortProject]) -> ShortProject:
+    ids = list(projects)
+    if st.session_state.get(chrome.UPLOAD_PROJECT_KEY) not in ids:
+        st.session_state[chrome.UPLOAD_PROJECT_KEY] = ids[0]
+    chosen: int = st.selectbox(
+        "Short",
+        ids,
+        format_func=lambda i: (
+            f"{projects[i].title} · {clock(projects[i].config.start_s)} to "
+            f"{clock(projects[i].config.end_s)}"
+        ),
+        key=chrome.UPLOAD_PROJECT_KEY,
+    )
+    return projects[chosen]
+
+
+def _ai_button(
+    publishing: PublishingService, pid: int, label: str, widgets: tuple[str, ...]
+) -> None:
+    """Write the text with AI and show it in these widgets."""
+    if publishing.model is None:
+        st.caption("Connect AI on Home for better titles.")
+        return
+    if st.button(
+        label,
+        icon=":material/auto_awesome:",
+        key=f"up-ai-{pid}",
+        help="Sends the clip's transcript to your AI model. Replaces the text below.",
+    ):
+        with st.spinner("Writing..."):
+            result = publishing.generate_metadata(pid)
+        if result.ok:
+            for widget in widgets:
+                st.session_state.pop(widget, None)
+            st.rerun()
+        notify.error(result.message)
+
+
+def _tiktok(service: QuickUploadService, project: ShortProject) -> None:
+    """The video and caption to post on TikTok. The studio sends nothing there."""
+    publishing = service.publishing
+    pid = project.id
+    rights = publishing.rights(project.video_id)
+    if rights.status == rt.RESTRICTED:
+        st.error("The source video is marked restricted or not cleared. Do not post this Short.")
+        return
+    render = publishing.latest_export(pid)
+    key = f"up-tt-{pid}"
+    handle = settings.tiktok_handle
+    if handle:
+        st.markdown(f"Post to [{escape_markdown(handle)}](https://www.tiktok.com/{handle})")
+    _ai_button(publishing, pid, "Write the caption with AI", (key,))
+    draft = service.defaults(pid)
+    form_col, video_col = st.columns([5, 3], gap="large")
+    with video_col, st.container(border=True):
+        path = render.output_path if render else None
+        if path is not None and path.is_file() and is_within(path, settings.exports_dir):
+            st.video(str(path))
+            st.download_button(
+                "Save the video file",
+                path.read_bytes(),
+                file_name=path.name,
+                mime="video/mp4",
+                icon=":material/download:",
+                width="stretch",
+                key=f"up-tt-save-{pid}",
+            )
+            st.caption("Or drag it from this folder")
+            st.code(str(path), language="text", wrap_lines=True)
+        else:
+            st.warning("The exported video is missing. Export this Short again.")
+        if not publishing.export_checks(project, render)[2]:
+            _export_again(pid)
+    with form_col:
+        text = st.text_area(
+            "Caption (TikTok has no separate title)",
+            tt.caption(draft.title, draft.description, draft.hashtags),
+            height=260,
+            key=key,
+        )
+        used = tt.length(text)
+        st.caption(f"{used}/{tt.CAPTION_MAX}")
+        if used > tt.CAPTION_MAX:
+            st.error("The caption is too long for TikTok. Shorten it.")
+        else:
+            st.caption("Copy it with the button in the corner of this box")
+            st.code(text or "(empty)", language="text", wrap_lines=True)
+        credit = rights.attribution_text.strip()
+        if rights.attribution_required == "yes" and credit and credit not in text:
+            st.warning(
+                f"Credit is required. Add this line to the caption: {escape_markdown(credit)}"
+            )
+        st.markdown(
+            "1. Save the video file.\n"
+            "2. Copy the caption.\n"
+            "3. Open TikTok's upload page, check the signed-in account, add the file and paste "
+            "the caption.\n"
+            "4. Choose who can watch, check the settings, then press **Post** there."
+        )
+        st.link_button(
+            "Open TikTok upload page", tt.UPLOAD_URL, type="primary", icon=":material/open_in_new:"
+        )
+        st.caption(
+            f"Saved rights status of the source video: {rights.label}. Rights are not verified "
+            "by the studio."
+        )
 
 
 def _channel(service: QuickUploadService) -> tuple[str, str] | None:
@@ -280,25 +421,18 @@ with closing(open_database(settings.db_path)) as conn:
             unsafe_allow_html=True,
         )
         st.stop()
+    where = st.radio("Upload to", ["YouTube", "TikTok"], horizontal=True, key="up-where")
+    if where == "TikTok":
+        _tiktok(service, _pick(projects))
+        st.stop()
     state = youtube.connection()
     if not (state.configured and state.connected):
         st.session_state.pop(CHANNEL_KEY, None)
         youtube_panel.connection_card(settings)
         st.stop()
 
-    ids = list(projects)
-    if st.session_state.get(chrome.UPLOAD_PROJECT_KEY) not in ids:
-        st.session_state[chrome.UPLOAD_PROJECT_KEY] = ids[0]
-    pid: int = st.selectbox(
-        "Short",
-        ids,
-        format_func=lambda i: (
-            f"{projects[i].title} · {clock(projects[i].config.start_s)} to "
-            f"{clock(projects[i].config.end_s)}"
-        ),
-        key=chrome.UPLOAD_PROJECT_KEY,
-    )
-    project = projects[pid]
+    project = _pick(projects)
+    pid = project.id
     youtube_panel.latest_upload(settings, pid)
     records = youtube.records(pid)
     if records and records[0].status in (yt.APPROVED, yt.UPLOADING):
@@ -308,25 +442,11 @@ with closing(open_database(settings.db_path)) as conn:
     channel = _channel(service)
     render = publishing.latest_export(pid)
     keys = _text_keys(pid)
-    if publishing.model is not None and st.button(
-        "Write title, description and tags with AI",
-        icon=":material/auto_awesome:",
-        key=f"up-ai-{pid}",
-        help="Sends the clip's transcript to your AI model. Replaces the text below.",
-    ):
-        with st.spinner("Writing..."):
-            result = publishing.generate_metadata(pid)
-        if result.ok:
-            for widget in keys:
-                st.session_state.pop(widget, None)
-            st.rerun()
-        notify.error(result.message)
-    elif publishing.model is None:
-        st.caption("Connect AI on Home for better titles.")
+    _ai_button(publishing, pid, "Write title, description and tags with AI", keys)
     defaults = service.defaults(pid)
     stored = publishing.metadata(pid)
-    saved_rights = publishing.rights(project.video_id)
-    settings_saved, ack_saved = publishing.choices(pid)
+    settings_saved = publishing.choices(pid)[0]
+    outdated = not publishing.export_checks(project, render)[2]
 
     form_col, video_col = st.columns([5, 3], gap="large")
     with video_col, st.container(border=True):
@@ -337,10 +457,14 @@ with closing(open_database(settings.db_path)) as conn:
             st.markdown(escape_markdown(path.name))
         else:
             st.warning("The exported video is missing. Export this Short again.")
+        if outdated:
+            _export_again(pid)
         if channel:
             st.caption("Channel")
             st.markdown(f"**{escape_markdown(channel[1])}**")
             st.caption(channel[0])
+            if youtube.channel_problem(*channel):
+                st.error("This is not your channel. See Still needed below.")
 
     with form_col:
         st.markdown("### Details")
@@ -356,7 +480,6 @@ with closing(open_database(settings.db_path)) as conn:
                 args=(f"up-idea-{pid}", title_key),
             )
         description = st.text_area("Description", defaults.description, height=140, key=desc_key)
-        hashtags = st.text_input("Hashtags", " ".join(defaults.hashtags), key=hash_key)
 
         thumbnail = _thumbnail_box(
             build_thumbnail_service(settings, conn),
@@ -365,7 +488,7 @@ with closing(open_database(settings.db_path)) as conn:
             settings_saved.get("thumbnail", ""),
         )
 
-        st.markdown("#### Audience")
+        st.markdown("### Audience")
         audiences = [k for k in rd.AUDIENCES if k]
         chosen = settings_saved.get("audience")
         audience = st.radio(
@@ -376,7 +499,22 @@ with closing(open_database(settings.db_path)) as conn:
             key=f"up-aud-{pid}",
         )
 
-        with st.expander("Show more: tags and category"):
+        st.markdown("### Visibility")
+        planned = settings_saved.get("visibility")
+        visibility = st.radio(
+            "Visibility",
+            list(yt.ALLOWED_VISIBILITY),
+            # Public is never preselected, even when it was saved: it is chosen for each upload
+            index=yt.ALLOWED_VISIBILITY.index("unlisted" if planned == "unlisted" else "private"),
+            format_func=lambda k: rd.VISIBILITIES[k],
+            captions=[VISIBILITY_NOTES[k] for k in yt.ALLOWED_VISIBILITY],
+            key=f"up-vis-{pid}",
+        )
+        if visibility == "public":
+            st.warning(youtube_panel.PUBLIC_WARNING)
+
+        with st.expander("Show more: hashtags, tags and category"):
+            hashtags = st.text_input("Hashtags", " ".join(defaults.hashtags), key=hash_key)
             tags = st.text_area(
                 "Tags (separate with commas)", ", ".join(defaults.tags), height=100, key=tags_key
             )
@@ -396,48 +534,11 @@ with closing(open_database(settings.db_path)) as conn:
                 key=f"up-cat-{pid}",
             )
 
-        st.markdown("#### Source rights")
-        change = True
-        if rights_confirmed(saved_rights):
-            st.write(f"{saved_rights.label} · you confirmed this on {saved_rights.reviewed_on}.")
-            change = st.checkbox(
-                "Change the rights for this video", key=f"up-r-change-{project.video_id}"
-            )
-        new_rights: Rights | None = None
-        rights_ok = False
-        status_chosen = True
-        if change:
-            new_rights, rights_ok, status_chosen = _rights_fields(project.video_id, saved_rights)
-        status = new_rights.status if new_rights else saved_rights.status
-        ack = False
-        if status_chosen and status in rt.UNVERIFIED:
-            ack = st.checkbox(
-                "I understand the rights for this source are not verified, and I accept "
-                "responsibility for that.",
-                value=ack_saved,
-                key=f"up-ack-{pid}",
-            )
-
-        st.markdown("### Visibility")
-        planned = settings_saved.get("visibility")
-        visibility = st.radio(
-            "Visibility",
-            list(yt.ALLOWED_VISIBILITY),
-            index=yt.ALLOWED_VISIBILITY.index(planned) if planned in yt.ALLOWED_VISIBILITY else 0,
-            format_func=lambda k: rd.VISIBILITIES[k],
-            captions=[VISIBILITY_NOTES[k] for k in yt.ALLOWED_VISIBILITY],
-            key=f"up-vis-{pid}",
-        )
-        st.caption("Make it public later in YouTube Studio.")
-
-        st.markdown("### Checks")
-        file_key = f"{pid}-{render.id if render else 0}"
-        reviewed = st.checkbox(STATEMENT, key=f"up-reviewed-{file_key}")
         again = False
         if any(r.status == yt.UPLOADED for r in records):
             again = st.checkbox(
                 "Upload again even if this exact video was uploaded before",
-                key=f"up-again-{file_key}",
+                key=f"up-again-{pid}-{render.id if render else 0}",
             )
 
     choices = Choices(
@@ -446,12 +547,8 @@ with closing(open_database(settings.db_path)) as conn:
         hashtags=tuple(hashtags.split()),
         tags=tuple(t.strip() for t in tags.replace("\n", ",").split(",") if t.strip()),
         category=category,
-        rights=new_rights,
-        rights_confirmed=rights_ok,
-        rights_ack=ack,
         audience=audience or "",
         visibility=visibility or "",
-        reviewed=reviewed,
         upload_again=again,
         thumbnail=thumbnail,
     )
@@ -494,6 +591,10 @@ with closing(open_database(settings.db_path)) as conn:
     if plan.problems:
         st.info("**Still needed**\n\n" + "\n".join(f"- {p}" for p in plan.problems))
 
+    st.markdown(CONFIRMATION)
+    st.caption(
+        f"Saved rights status of the source video: {publishing.rights(project.video_id).label}."
+    )
     shown_key = f"up-shown-{pid}"
     shown = str(st.session_state.get(shown_key, ""))
     if st.button(

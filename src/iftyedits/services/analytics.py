@@ -11,10 +11,12 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from iftyedits.config import Settings
+from iftyedits.core import reach as rc
 from iftyedits.core.analytics import (
     ANALYTICS_SCOPE,
     MAX_LIST_IDS,
@@ -154,6 +156,120 @@ class AnalyticsService:
             if v.fetched_at is not None
         ]
         return {label: compare(samples, key) for key, label in ATTRIBUTES.items()}
+
+    def channel_report(self, channel_id: str = "") -> tuple[str, rc.ChannelReport] | None:
+        """``(fetched at, report)`` of the last channel refresh; None before the first."""
+        stored = self.repo.latest_channel(channel_id)
+        if stored is None:
+            return None
+        try:
+            return stored[0], rc.ChannelReport.from_dict(json.loads(stored[1]))
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    def refresh_channel(self, days: int = DEFAULT_DAYS) -> rc.ChannelReport:
+        """Fetch the channel's own numbers and store them. A report that Google refuses is
+        left empty and named in ``notes``; the others are kept."""
+        if not 14 <= days <= 365:
+            raise AnalyticsError("Choose a window between 14 and 365 days.")
+        status = self.status()
+        if not status.connected:
+            raise AnalyticsError(f"{status.problem} Connect your account in Settings.")
+        client = self.youtube.client()
+        channel_id, channel_title = client.channel()
+        today = self._today()
+        start, end = (today - timedelta(days=days - 1)).isoformat(), today.isoformat()
+        notes: list[str] = []
+
+        def ask(what: str, fetch: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+            try:
+                return fetch()
+            except IftyEditsError as exc:
+                notes.append(f"{what} were not available: {exc}")
+                return {}
+
+        ids = client.upload_ids(rc.MAX_UPLOADS)
+        listed = parse_videos(client.video_list(ids)) if ids else []
+        mine = sorted(
+            (v for v in listed if v.channel_id == channel_id),
+            key=lambda v: v.published_at,
+            reverse=True,
+        )
+        uploads = [rc.Upload(v.video_id, v.title, v.published_at, v.privacy, v.views) for v in mine]
+        if not status.detailed:
+            notes.append(
+                "Allow detailed analytics to see daily views, reach, viewers and upload times."
+            )
+            report = rc.ChannelReport(
+                channel_id, channel_title, start, end, uploads=tuple(uploads),
+                notes=tuple(notes),
+            )  # fmt: skip
+            self.repo.save_channel(channel_id, json.dumps(report.to_dict()))
+            return report
+
+        def query(dimensions: str, metrics: str = "views", **more: Any) -> dict[str, Any]:
+            return client.channel_report(start, end, metrics, dimensions=dimensions, **more)
+
+        totals = ask(
+            "Daily numbers",
+            lambda: query(
+                "day",
+                "views,engagedViews,estimatedMinutesWatched,subscribersGained",
+                sort="day",
+            ),
+        )
+        by_source = ask(
+            "Traffic sources", lambda: query("day,insightTrafficSourceType", sort="day")
+        )
+        audience = ask("Subscriber figures", lambda: query("subscribedStatus"))
+        countries = ask("Countries", lambda: query("country", sort="-views", max_results=10))
+        searches = ask(
+            "Search words",
+            lambda: query(
+                "insightTrafficSourceDetail",
+                filters="insightTrafficSourceType==YT_SEARCH",
+                sort="-views",
+                max_results=25,
+            ),
+        )
+        history = rc.daily(totals, by_source)
+        last_day = history[-1].day if history else ""
+        for index, upload in enumerate(uploads[: rc.MAX_DEEP_UPLOADS]):
+            first = rc.publish_day(upload.published_at)
+            if first is None or first > today:
+                continue
+            try:
+                by_day = client.channel_report(
+                    first.isoformat(), end, "views", dimensions="day",
+                    filters=f"video=={upload.video_id}", sort="day",
+                )  # fmt: skip
+                sources = parse_traffic(
+                    client.traffic_report(upload.video_id, first.isoformat(), end)
+                )
+            except IftyEditsError as exc:
+                notes.append(f"Figures per video were not all available: {exc}")
+                break
+            uploads[index] = replace(
+                upload,
+                early_views=rc.early_views(upload.published_at, by_day, last_day),
+                sources=sources,
+            )
+        report = rc.ChannelReport(
+            channel_id=channel_id,
+            channel_title=channel_title,
+            window_start=start,
+            window_end=end,
+            days=history,
+            sources=rc.counts(by_source, "insightTrafficSourceType"),
+            audience=rc.counts(audience, "subscribedStatus"),
+            countries=rc.counts(countries, "country"),
+            search_terms=rc.counts(searches, "insightTrafficSourceDetail"),
+            uploads=tuple(uploads),
+            detailed=True,
+            notes=tuple(notes),
+        )
+        self.repo.save_channel(channel_id, json.dumps(report.to_dict()))
+        return report
 
     def refresh(self, days: int = DEFAULT_DAYS) -> RefreshReport:
         """Fetch current numbers for every followed video on the connected channel."""

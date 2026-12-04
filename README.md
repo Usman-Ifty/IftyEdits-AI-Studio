@@ -57,6 +57,12 @@ uv run streamlit run app/Home.py
 
 `.streamlit/config.toml` binds Streamlit to `127.0.0.1` and disables usage statistics.
 
+### Remote access
+
+`tailscale serve --bg 8501` gives the dashboard a private HTTPS address inside your Tailscale
+network; Streamlit stays bound to `127.0.0.1`. The app has no login: never use Tailscale Funnel or
+another public address. Steps are in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
 ### CLI
 
 | Command | What it does |
@@ -199,7 +205,7 @@ Relative paths resolve against `IFTYEDITS_HOME`, or the current directory if uns
 | `IFTYEDITS_FFPROBE_PATH` | `ffprobe` | ffprobe executable |
 | `IFTYEDITS_PROBE_TIMEOUT_S` | `60` | ffprobe timeout per file |
 | `IFTYEDITS_FFMPEG_PATH` | `ffmpeg` | ffmpeg executable |
-| `IFTYEDITS_FFMPEG_TIMEOUT_S` | `21600` | Limit for one FFmpeg command |
+| `IFTYEDITS_FFMPEG_TIMEOUT_S` | `86400` | Limit for one FFmpeg command |
 | `IFTYEDITS_PROXY_ENCODER` | `auto` | `auto`, `h264_videotoolbox` or `libx264` |
 | `IFTYEDITS_MIN_FREE_BYTES` | `2147483648` | Free space that must remain after an import |
 | `IFTYEDITS_VIDEO_EXTENSIONS` | `.mp4,.m4v,.mov,.mkv,.webm,.avi,.mts,.m2ts,.mxf` | Accepted extensions |
@@ -210,19 +216,20 @@ Relative paths resolve against `IFTYEDITS_HOME`, or the current directory if uns
 | `IFTYEDITS_TRANSCRIPTION_BEAM_SIZE` | `5` | Beam size (1 to 10) |
 | `IFTYEDITS_TRANSCRIPTION_VAD` | `true` | Skip silence with voice-activity detection |
 | `IFTYEDITS_TRANSCRIPTION_WORD_TIMESTAMPS` | `true` | Store word timings |
-| `IFTYEDITS_TRANSCRIPTION_TIMEOUT_S` | `21600` | Limit for one transcription job |
+| `IFTYEDITS_TRANSCRIPTION_TIMEOUT_S` | `172800` | Limit for one transcription job |
 | `IFTYEDITS_CLIP_MIN_S` / `_TARGET_S` / `_MAX_S` | `15` / `40` / `60` | Preferred clip length in seconds (min <= target <= max) |
-| `IFTYEDITS_CLIP_MAX_CANDIDATES` | `40` | Suggestions kept per video |
+| `IFTYEDITS_CLIP_MAX_CANDIDATES` | `120` | Suggestions kept per video |
 | `IFTYEDITS_CLIP_MAX_OVERLAP` | `0.5` | Largest overlap allowed between two suggestions (0 to 1) |
 | `IFTYEDITS_CLIP_SCENE_THRESHOLD` | `0.3` | FFmpeg scene-change sensitivity |
 | `IFTYEDITS_CLIP_USE_AUDIO` / `_USE_SCENES` | `true` | Use loudness and scene changes as evidence |
-| `IFTYEDITS_URL_MAX_DURATION_S` | `14400` | Longest link downloaded whole |
+| `IFTYEDITS_URL_MAX_DURATION_S` | `0` | Longest link downloaded whole (0 = no limit) |
 | `IFTYEDITS_HIGHLIGHTS_ABOVE_S` | `3600` | Above this length only the best parts of a link are downloaded |
-| `IFTYEDITS_HIGHLIGHT_PARTS` / `_PART_S` | `16` / `150` | Most parts taken from a long video, and their length in seconds |
-| `IFTYEDITS_URL_MAX_STREAM_S` | `86400` | Longest video accepted for best-parts download |
+| `IFTYEDITS_HIGHLIGHT_PARTS` / `_PART_S` | `16` / `150` | Fewest parts taken from a long video, and their length in seconds |
+| `IFTYEDITS_HIGHLIGHT_PARTS_MAX` | `48` | Most parts taken (8 per hour of video up to this) |
+| `IFTYEDITS_URL_MAX_STREAM_S` | `0` | Longest video accepted for best-parts download (0 = no limit) |
 | `IFTYEDITS_TRASH_DIR` | `~/.Trash` | Where deleted videos and Shorts are moved |
-| `IFTYEDITS_URL_DOWNLOAD_TIMEOUT_S` | `3600` | Limit for one download |
-| `IFTYEDITS_URL_MAX_FILESIZE_MB` | `4096` | Largest download accepted |
+| `IFTYEDITS_URL_DOWNLOAD_TIMEOUT_S` | `43200` | Safety stop for one download that hangs |
+| `IFTYEDITS_URL_MAX_FILESIZE_MB` | `0` | Largest single download in MB (0 = no limit) |
 | `IFTYEDITS_AI_PROVIDER` | `ollama` | `ollama`, `claude` or `hybrid` (Settings can override) |
 | `ANTHROPIC_API_KEY` | empty | Claude API key; hidden, never stored in the database |
 | `IFTYEDITS_CLAUDE_MODEL` | `claude-opus-5-5` | Claude model id |
@@ -247,17 +254,28 @@ Relative paths resolve against `IFTYEDITS_HOME`, or the current directory if uns
 
 ## Optional YouTube upload (Phase 7)
 
-Connect a YouTube account in Settings (optional) and upload a Short as **Private or Unlisted**:
+Connect a YouTube account in Settings (optional) and upload a Short as **Private, Unlisted or Public**:
 one screen on the **Upload** page ending in one **Approve and upload** button, or the longer
 Upload package checklist with a typed approval. Both show the exact details first. The Upload page
-can also make a thumbnail (free design, or a paid Gemini picture) and send it with the upload. The
-studio never publishes or schedules. Manual export remains available. Setup, limits and security: [docs/YOUTUBE.md](docs/YOUTUBE.md).
+takes your own thumbnail or makes one (free design, or a paid Gemini picture) and sends it. The
+studio never schedules, and Public is used only when you choose it. Manual export remains available. Setup, limits and security: [docs/YOUTUBE.md](docs/YOUTUBE.md).
 Variables: `IFTYEDITS_YOUTUBE_CLIENT_SECRETS`, `IFTYEDITS_YOUTUBE_TOKEN_PATH`,
-`IFTYEDITS_YOUTUBE_CHUNK_MB`, `IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`.
+`IFTYEDITS_YOUTUBE_CHUNK_MB`, `IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`,
+`IFTYEDITS_YOUTUBE_CHANNEL_ID` (the only channel uploads may go to; empty allows the signed-in one).
 
-## Analytics (Phase 8)
+## TikTok
 
-Optional and read only. The **Analytics** page (or `iftyedits analytics`) follows uploaded Shorts,
+**Upload → TikTok** prepares one Short for posting by hand: the video file, a caption built from the
+title, description and hashtags, and a link to TikTok's upload page. The studio does not sign in to
+TikTok or post there. Variable: `IFTYEDITS_TIKTOK_HANDLE` (your `@name`, shown on that view).
+
+## Analytics (Phase 8) and What to Clip
+
+Optional and read only. **Analytics → Reach** charts the channel's daily views, traffic sources,
+viewers and search words, and judges from traffic sources whether YouTube is showing the videos.
+**Best upload time** compares the early views of your own uploads and names no time without enough
+videos. **What to Clip** ranks recent popular YouTube videos and creators for a topic; YouTube
+offers no search-volume figures. The **Videos** tab (or `iftyedits analytics`) follows uploaded Shorts,
 fetches views, likes and comments when you ask, adds watch time and retention if you grant the
 extra Analytics permission (including where viewers came from), and compares editing choices
 with their sample sizes. It never changes anything on YouTube or in ranking. Tested against a

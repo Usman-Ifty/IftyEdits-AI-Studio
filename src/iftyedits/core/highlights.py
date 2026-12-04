@@ -7,6 +7,7 @@ and the best non-overlapping windows are chosen from it. Pure functions: no I/O.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -16,6 +17,10 @@ Curve = Sequence[tuple[float, float, float]]
 INTRO_SHARE = 0.01
 """The very start is replayed because people start there, not because it is a highlight."""
 LOUD_BIN_S = 30.0
+PARTS_PER_HOUR = 8
+"""Parts looked at per hour of a long video (20 minutes of every hour at 150 s each)."""
+LOUD_SHARE = 0.25
+"""Share of the parts chosen by loudness when the video also has a replay graph."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,11 +33,22 @@ class Part:
     end_s: float
 
 
+def part_count(duration_s: float, fewest: int, most: int) -> int:
+    """How many parts to take from a long video: more for a longer one, within bounds."""
+    wanted = math.ceil(max(0.0, duration_s) / 3600.0 * PARTS_PER_HOUR)
+    return min(max(fewest, wanted), max(fewest, most))
+
+
 def pick_windows(
-    duration_s: float, curve: Curve, count: int, length_s: float
+    duration_s: float,
+    curve: Curve,
+    count: int,
+    length_s: float,
+    taken: Sequence[tuple[float, float]] = (),
 ) -> list[tuple[float, float]]:
     """Up to ``count`` non-overlapping ``(start, end)`` windows around the highest values,
-    returned in time order. Empty when the video or the curve cannot be used."""
+    returned in time order. Windows overlapping a ``taken`` one are skipped. Empty when the
+    video or the curve cannot be used."""
     if duration_s <= 0 or length_s <= 0 or count <= 0:
         return []
     intro = duration_s * INTRO_SHARE
@@ -46,7 +62,8 @@ def pick_windows(
             break
         begin = max(0.0, min((start + end - length_s) / 2, duration_s - length_s))
         finish = min(duration_s, begin + length_s)
-        if any(begin < other_end and other_start < finish for other_start, other_end in chosen):
+        used = [*taken, *chosen]
+        if any(begin < other_end and other_start < finish for other_start, other_end in used):
             continue
         chosen.append((round(begin, 1), round(finish, 1)))
     return sorted(chosen)

@@ -125,21 +125,26 @@ class PublishingService:
         language = ""
         if transcript is not None:
             language = transcript.language or ""
-            for seg in self.transcripts.segments(transcript.id, with_words=False):
-                if seg.end_s <= config.start_s or seg.start_s >= config.end_s:
-                    continue
-                text = config.text_overrides.get(seg.position, seg.text).strip()
-                if not text:
-                    continue
-                rel = max(0.0, seg.start_s - config.start_s)
-                lines.append(f"[{rel:6.1f}s] {text}")
-                plain.append(text)
+            segments = self.transcripts.segments(transcript.id, with_words=False)
+            before = 0.0
+            for piece in config.pieces:
+                for seg in segments:
+                    if seg.end_s <= piece.start_s or seg.start_s >= piece.end_s:
+                        continue
+                    text = piece.text_overrides.get(seg.position, seg.text).strip()
+                    if not text:
+                        continue
+                    rel = before + max(0.0, seg.start_s - piece.start_s)
+                    lines.append(f"[{rel:6.1f}s] {text}")
+                    plain.append(text)
+                before += piece.duration_s
         body = "\n".join(lines)
         limit = self.settings.llm_max_transcript_chars
         if len(body) > limit:
             body = body[:limit].rsplit("\n", 1)[0] + "\n[transcript cut for length]"
+        spans = [round(edge, 2) for part in config.then for edge in (part.start_s, part.end_s)]
         fingerprint = json.dumps(
-            [round(config.start_s, 2), round(config.end_s, 2), plain], ensure_ascii=False
+            [round(config.start_s, 2), round(config.end_s, 2), plain, *spans], ensure_ascii=False
         )
         url = self.urls.for_video(project.video_id)
         rights = self.repo.get_rights(project.video_id)
@@ -150,7 +155,7 @@ class PublishingService:
             project_id=project.id,
             video_id=project.video_id,
             start_s=config.start_s,
-            end_s=config.end_s,
+            end_s=config.start_s + config.total_s,
             transcript=body,
             plain_text=" ".join(plain),
             language=language,

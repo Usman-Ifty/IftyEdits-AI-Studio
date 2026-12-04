@@ -211,7 +211,7 @@ def test_valid_details_have_no_problems() -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"visibility": "public"},
+        {"visibility": "scheduled"},
         {"visibility": ""},
         {"title": ""},
         {"title": "x" * 101},
@@ -228,8 +228,10 @@ def test_invalid_details_are_refused(over: dict[str, object]) -> None:
     assert yt.validate(details(**over))
 
 
-def test_public_is_never_allowed_in_the_request_body() -> None:
-    assert "public" not in yt.ALLOWED_VISIBILITY
+def test_the_request_body_carries_the_approved_visibility() -> None:
+    assert yt.validate(details(visibility="public")) == []
+    public = yt.video_resource(details(visibility="public"))
+    assert public["status"] == {"privacyStatus": "public", "selfDeclaredMadeForKids": False}
     body = yt.video_resource(details(visibility="unlisted", made_for_kids=True))
     assert body["status"] == {"privacyStatus": "unlisted", "selfDeclaredMadeForKids": True}
 
@@ -524,7 +526,7 @@ def test_prepare_shows_exact_details_and_sends_nothing(
     assert google.count("POST", "/upload") == 0 and google.count("PUT", "/session") == 0
 
 
-def test_public_visibility_cannot_reach_an_upload(
+def test_changing_to_public_voids_the_earlier_confirmation(
     settings: Settings,
     db_conn: sqlite3.Connection,
     ready: PublishingService,

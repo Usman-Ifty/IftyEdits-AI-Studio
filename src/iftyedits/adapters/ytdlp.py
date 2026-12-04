@@ -107,7 +107,7 @@ class YtDlpDownloader:
         ffmpeg_path: str = "ffmpeg",
         timeout_s: float = 3600.0,
         metadata_timeout_s: float = 90.0,
-        max_filesize_mb: int = 4096,
+        max_filesize_mb: int = 0,
         ffprobe_path: str = "ffprobe",
     ) -> None:
         self.ffprobe = shutil.which(ffprobe_path)
@@ -135,6 +135,9 @@ class YtDlpDownloader:
             args += ["--ffmpeg-location", str(Path(self.ffmpeg).parent)]
         return args
 
+    def _size_limit(self) -> list[str]:
+        return ["--max-filesize", f"{self.max_filesize_mb}M"] if self.max_filesize_mb else []
+
     def fetch_metadata(self, url: VideoUrl) -> SourceMetadata:
         """Ask YouTube about the video (nothing is downloaded)."""
         args = [*self._base(), "--dump-single-json", "--skip-download", url.canonical]
@@ -161,8 +164,7 @@ class YtDlpDownloader:
         """Download the video as MP4 (up to 1080p) into ``directory``."""
         directory.mkdir(parents=True, exist_ok=True)
         args = [
-            "--max-filesize",
-            f"{self.max_filesize_mb}M",
+            *self._size_limit(),
             "-f",
             _FORMAT,
             "--merge-output-format",
@@ -197,8 +199,7 @@ class YtDlpDownloader:
         """Download only the sound (used to find loud moments)."""
         directory.mkdir(parents=True, exist_ok=True)
         args = [
-            "--max-filesize",
-            f"{self.max_filesize_mb}M",
+            *self._size_limit(),
             "-f",
             _AUDIO_FORMAT,
             "-o",

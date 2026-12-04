@@ -3,7 +3,7 @@
 Flow: ``prepare`` (needs the Phase 6 checklist confirmed) saves a draft of the exact details,
 ``approve`` (needs the owner's typed approval) queues a background job, and ``run_upload`` (the
 worker) re-checks everything against the approved fingerprint before any byte leaves the machine.
-Uploads are private or unlisted only; the studio never publishes or schedules.
+The visibility is the approved one; nothing is scheduled or made public without that approval.
 """
 
 from __future__ import annotations
@@ -200,9 +200,16 @@ class YouTubeUploadService:
         if details is None:
             raise PublishError("There is no finished export file to upload.")
         problems = yt.validate(details)
+        wrong = self.channel_problem(channel_id, channel_title)
+        if wrong:
+            problems.append(wrong)
         if problems:
             return DraftResult(None, details, tuple(problems))
         return DraftResult(self.repo.create_draft(details), details)
+
+    def channel_problem(self, channel_id: str, channel_title: str) -> str:
+        """Why uploads may not go to this channel (empty when they may)."""
+        return yt.wrong_channel(self.settings.youtube_channel_id, channel_id, channel_title)
 
     def uploads_today(self) -> int:
         """Uploads started since 00:00 UTC."""
@@ -257,6 +264,11 @@ class YouTubeUploadService:
     def _queue_approved(self, record: UploadRecord, allow_duplicate: bool) -> int:
         upload_id = record.id
         self._require_ready(record.project_id)
+        wrong = self.channel_problem(
+            str(record.details["channel_id"]), str(record.details["channel_title"])
+        )
+        if wrong:
+            raise UploadNotApprovedError(wrong)
         current = self._details(
             record.project_id,
             str(record.details["channel_id"]),
@@ -435,7 +447,10 @@ class YouTubeUploadService:
                 "The video or its details changed after approval, so nothing was uploaded. "
                 "Prepare and approve the upload again."
             )
-        channel_id, _ = self._factory().channel()
+        channel_id, channel_title = self._factory().channel()
+        wrong = self.channel_problem(channel_id, channel_title)
+        if wrong:
+            raise UploadNotApprovedError(f"Nothing was uploaded. {wrong}")
         if channel_id != approved.channel_id:
             raise UploadNotApprovedError(
                 "The connected YouTube channel is not the one you approved, so nothing was "

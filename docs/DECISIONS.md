@@ -1018,3 +1018,156 @@ text key for images does not work. Sending the thumbnail before processing finis
 
 **Trade-offs.** Free designs use five fixed looks and no cut-outs. The upload job can wait up to
 about five minutes after the video is sent. Paid usage is not counted in Settings.
+
+## D59 — The Upload page asks only what YouTube asks; own thumbnails (2026-11-29)
+
+**Context.** The owner found the Upload page's rights questions, review statement and
+acknowledgement box too much to repeat, had already answered them on the Upload package page, and
+asked to fill in only what YouTube asks. The owner also asked to add a thumbnail made elsewhere.
+This supersedes the parts of D41 that ask for rights, the review statement and the acknowledgement
+on the Upload page.
+
+**Decision.** The page keeps title, description, thumbnail, made for kids, visibility, the optional
+hashtags, tags and category, and the exact details. One sentence beside **Approve and upload** says
+what the press confirms: the video was watched and checked, the owner may use the source, and the
+studio does not verify rights. On approval an unconfirmed rights record is confirmed with its
+status unchanged, an unverified status is recorded as accepted, the checklist is ticked and a
+manual review quoting the sentence is saved when no current review exists. The approval itself, the
+made-for-kids answer, and the blocks for restricted sources, missing source name, evidence or
+credit, open review flags, outdated exports and repeated uploads stay. The page can start the
+missing export. Own thumbnails arrive by file choice, drag, or pasting into a chat-style box
+(Streamlit's file uploader does not accept the clipboard), are decoded with Pillow with size and
+pixel limits, and are stored as JPEG within YouTube's 2 MB. The Upload package page is unchanged.
+
+**Alternatives.** Ticking the boxes automatically would record answers nobody gave. Removing the
+rights record or the readiness gate would lose the history and the restricted-source block.
+
+**Trade-offs.** One press now carries statements that were separate boxes, so it is easier to
+approve without thinking about rights. A "Permission unknown" video can be uploaded after that one
+press; it remains a copyright risk the studio cannot judge.
+
+## D60 — Public uploads, chosen for each upload (2026-11-29)
+
+**Context.** The owner could not find an uploaded Private Short on the channel and asked for Public
+by default. The project rule is that nothing is made public automatically. Asked how Public should
+work, the owner chose "Add Public, I choose it". This supersedes the Private-or-Unlisted limit of
+the Phase 7 upload and of D41.
+
+**Decision.** `ALLOWED_VISIBILITY` includes `public` on both upload paths. The visibility stays part
+of the approved fingerprint. The one-screen page preselects Private, or Unlisted when saved, never
+Public, and warns when Public is chosen. Videos already uploaded are not changed by the studio.
+
+**Alternatives.** Preselecting Public would let one press publish without a choice. Changing an
+uploaded video's visibility needs a wider OAuth permission.
+
+**Trade-offs.** A wrong press can now publish and notify subscribers. YouTube may keep uploads from
+an unverified API project private whatever was asked.
+
+## D61 — Uploads only to the owner's chosen channel (2026-11-29)
+
+**Context.** A Short went to a different channel than the owner's IftyEdits channel, because the
+studio uploads to whichever channel was picked at sign-in. The owner asked to make sure the channel
+is IftyEdits.
+
+**Decision.** An optional `IFTYEDITS_YOUTUBE_CHANNEL_ID`. When set, a different signed-in channel
+is refused on the upload page, when preparing and approving, and again in the worker before any byte
+is sent. The sign-in address asks Google to show the account chooser. The studio does not switch
+accounts itself and adds no channel selector.
+
+**Trade-offs.** The id must be copied from the YouTube Studio address. Switching channels also
+switches which channel Analytics reads.
+
+## D62 — No length limits, and more of a long video is considered (2026-11-29)
+
+**Context.** The owner asked for no limit on the length of a video or stream, and for the best
+moments to be caught. Links were refused above 4 h (24 h for best-parts download) or 4 GB, a
+download stopped after 1 h, a long stream had at most 40 minutes looked at, 40 suggestions were
+kept, and the model saw only the first 900 characters of a moment.
+
+**Decision.** The length and size limits default to 0 (none) and still work when set. One download
+may run 12 h before it is stopped as hung; FFmpeg steps 24 h and transcription 48 h. A long video
+gives 8 parts per hour, between 16 and 48. When it has a replay graph, a quarter of the parts are
+chosen by loudness instead, so a loud moment outside the graph is seen; if the sound cannot be
+read, the graph alone decides. 120 suggestions are kept. The model judges up to 120 in batches of
+60, replayed ones first, seeing the start and end of a long transcript; a failed later batch keeps
+the earlier answers.
+
+**Alternatives.** Downloading and transcribing whole streams would miss nothing the transcript can
+show but needs many hours and much disk per stream. One request for 120 moments risks a cut-off
+reply, which would lose the whole ranking.
+
+**Trade-offs.** Long videos take longer (up to three times as much audio to transcribe) and use up
+to three times the disk. Audio is now also downloaded when there is a replay graph. A large
+ranking can use two AI requests. There is no size guard: a download larger than the free disk
+fails. Live streams are still refused, a Short is still at most 3 minutes, and no method can
+promise the best moments.
+
+## D63 — Stricter picking and joined Shorts (2026-11-29)
+
+**Context.** The owner asked for only the best and funniest moments, and for separate parts to be
+connected into one Short.
+
+**Decision.** The model scores against a stricter written scale, and when more than 20 moments are
+found the leaders are judged again against each other. Moments under 55 are not made while any
+moment reaches it (moments the owner asked for are kept), and the run says so. A joined Short is a
+project of up to 8 non-overlapping pieces of one video, 180 s at most, each rendered as usual and
+concatenated (video copied, audio re-encoded). The optional automatic join uses up to 4 pieces and
+120 s, best first and the rest in time order. Existing project hashes are unchanged.
+
+**Alternatives.** One FFmpeg filter graph over all pieces would repeat the crop and caption logic.
+Joining different videos raises timing, rights and style questions and was not asked for.
+
+**Trade-offs.** Fewer Shorts than requested are possible. The ranking can use one more AI request.
+The model judges text, loudness and replay data only; it cannot see or hear, so it cannot promise
+the funniest part. Joins are hard cuts, and joined Shorts are not editable in the Short editor.
+
+## D64 — Reach, upload time and topic research from YouTube's own figures (2026-11-29)
+
+**Context.** The owner asked when to upload, whether YouTube is pushing the Shorts, for accurate
+charts, and for guidance on which creators and topics to clip.
+
+**Decision.** Show only figures Google returns, stored per refresh. "Pushed" is the studio's rule:
+the share of the last 7 reported days' views from the Shorts feed, home and suggested videos (50%
+yes, 15% partly, under 20 views no verdict beyond "hardly shown"), labelled as such. A best upload
+time is named only when two time groups hold 5 public videos each; otherwise 19:00 in the top
+viewer countries is offered as an untested guess. What to Clip uses `search.list` and public
+statistics, and links to Google Trends for search interest.
+
+**Alternatives.** Scraping YouTube Studio or Trends is fragile and against their terms. A paid
+keyword service adds cost and its volumes are estimates.
+
+**Trade-offs.** The API has no hourly viewer, swipe-away or search-volume figures, so those
+questions are answered only partly. Reports run days late. Research sees the 50 most viewed
+results of one query. Verified with a fake client, not yet with real Google.
+
+## D65 — TikTok is posted by hand, with the post prepared here (2026-11-29)
+
+**Context.** The owner wants Shorts on TikTok too, with title and description. TikTok's Content
+Posting API pages (read 2026-11-29) say unaudited apps can post only as private to private
+accounts, the audit guidance rejects a tool for uploading to accounts you manage and apps for
+personal use, and the inbox (draft) upload request has no caption field.
+
+**Decision.** No TikTok API. The Upload page has a TikTok view with the exported file, one editable
+caption (title, description, hashtags; YouTube-only hashtags removed; 2,200 UTF-16 units) and a
+link to TikTok's upload page. A restricted source is not offered.
+
+**Alternatives.** Direct Post would publish only private videos. Inbox upload needs a registered
+app with a website and privacy policy and still needs the caption pasted in the phone app. Driving
+TikTok's web page with automation is fragile and risks the account.
+
+**Trade-offs.** Posting takes a few manual steps, and the studio does not know what was posted.
+
+## D66 — Remote access through Tailscale Serve, not public hosting (2026-12-04)
+
+**Context.** The owner wants to use the app from anywhere. It needs FFmpeg, local speech models,
+a long-running worker and large files on disk, and it has no login.
+
+**Decision.** The app keeps running on the Mac, bound to `127.0.0.1`. Tailscale Serve proxies a
+private HTTPS address inside the owner's tailnet to it. No code or Streamlit setting changed.
+
+**Alternatives.** Vercel and similar serverless hosts cannot run the worker, FFmpeg jobs or keep
+the media. A rented server costs money, means moving the originals and needs a login to be built.
+Tailscale Funnel or another public tunnel would let strangers use the app.
+
+**Trade-offs.** The Mac must be on and awake, and each viewing device needs Tailscale. Anyone
+added to the tailnet has full use of the app.

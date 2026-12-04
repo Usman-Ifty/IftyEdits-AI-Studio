@@ -99,10 +99,11 @@ with st.expander("5. Export and find your files"):
 
 with st.expander("6. Upload and see how it performs (optional)"):
     st.markdown(
-        "With YouTube connected (Settings), **Upload** shows one screen per Short: text "
-        "filled in for you, source rights, made for kids, and the exact details. Press "
-        "**Approve and upload** to send it as Private or Unlisted; you publish in YouTube "
-        "Studio. Clip Editor > Upload package has the longer checklist and safety review. "
+        "With YouTube connected (Settings), **Upload** shows one screen per Short: title, "
+        "description, your own or a made thumbnail, made for kids, visibility, and the exact "
+        "details. Pressing **Approve and upload** also confirms that you watched the video and "
+        "may use its source. It is sent as Private unless you choose Unlisted or Public. "
+        "Clip Editor > Upload package has the rights record and safety review. "
         "**Analytics** then shows views and likes when you press Refresh numbers, and watch "
         "time if you allow detailed analytics. It only reads from YouTube."
     )

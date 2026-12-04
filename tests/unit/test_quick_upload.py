@@ -1,5 +1,5 @@
 # ruff: noqa: F811
-"""The one-screen upload: same gate, same approval, nothing chosen for the owner."""
+"""The one-screen upload: same gate, same approval, and one button that states what it confirms."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from iftyedits.config import Settings
 from iftyedits.core import metadata as md
@@ -21,7 +22,7 @@ from iftyedits.core.metadata_draft import FALLBACK_TITLE, draft_upload_text
 from iftyedits.core.models import Video
 from iftyedits.pipeline.jobs import UPLOAD_YOUTUBE
 from iftyedits.services.publishing import PublishingService
-from iftyedits.services.quick_upload import Choices, QuickUploadService
+from iftyedits.services.quick_upload import CONFIRMATION, Choices, QuickUploadService
 from iftyedits.services.youtube_upload import YouTubeUploadService
 from iftyedits.storage.shorts import ShortProject, ShortRepository
 from tests.unit.test_phase69_validation import export, project, video  # noqa: F401
@@ -29,6 +30,7 @@ from tests.unit.test_youtube import Google, google, make_client  # noqa: F401
 
 CHANNEL = ("UC123", "My Channel")
 OWN = rt.Rights(status=rt.ORIGINAL, source_title="Talk", creator="me")
+NAMED = rt.Rights(source_title="Talk", creator="someone")
 
 
 # ------------------------------------------------------------------ draft text
@@ -63,6 +65,12 @@ def exported(
 
 
 @pytest.fixture
+def named(quick: QuickUploadService, exported: ShortProject) -> None:
+    """The source is named, but its owner has confirmed nothing yet."""
+    quick.publishing.save_rights(exported.video_id, NAMED, confirmed=False)
+
+
+@pytest.fixture
 def quick(
     settings: Settings, db_conn: sqlite3.Connection, google: Google, tmp_path: Path
 ) -> QuickUploadService:
@@ -78,11 +86,8 @@ def answers(quick: QuickUploadService, project_id: int, **over: object) -> Choic
         description=draft.description,
         hashtags=draft.hashtags,
         tags=draft.tags,
-        rights=OWN,
-        rights_confirmed=True,
         audience="not_for_kids",
         visibility="private",
-        reviewed=True,
     )
     return replace(base, **over)  # type: ignore[arg-type]
 
@@ -93,6 +98,11 @@ def submit(quick: QuickUploadService, project_id: int, choices: Choices) -> int:
     return quick.submit(project_id, choices, CHANNEL, plan.fingerprint)
 
 
+def own_the_source(quick: QuickUploadService, project: ShortProject) -> None:
+    """A source with a title and creator; an imported file alone has no creator."""
+    quick.publishing.save_rights(project.video_id, OWN, confirmed=True)
+
+
 def upload_jobs(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT COUNT(*) FROM jobs WHERE kind = ?", (UPLOAD_YOUTUBE,)).fetchone()
     return int(row[0])
@@ -101,13 +111,13 @@ def upload_jobs(conn: sqlite3.Connection) -> int:
 def assert_nothing_saved(quick: QuickUploadService, project: ShortProject) -> None:
     publishing = quick.publishing
     assert publishing.metadata(project.id) is None
-    assert publishing.repo.get_rights(project.video_id) is None
+    assert not publishing.rights(project.video_id).user_confirmed
     assert publishing.repo.get_readiness(project.id) is None
     assert publishing.repo.latest_review(project.id) is None
 
 
 def test_opening_the_screen_saves_and_chooses_nothing(
-    quick: QuickUploadService, exported: ShortProject, google: Google
+    quick: QuickUploadService, exported: ShortProject, named: None, google: Google
 ) -> None:
     draft = quick.defaults(exported.id)
     plan = quick.plan(
@@ -115,10 +125,10 @@ def test_opening_the_screen_saves_and_chooses_nothing(
         Choices(title=draft.title, description=draft.description, visibility="private"),
         CHANNEL,
     )
-    text = " ".join(plan.problems)
-    assert "made for kids" in text and "review statement" in text and "rights" in text
+    assert plan.problems == ("Choose whether the video is made for kids.",)
     assert plan.details is not None and plan.details.channel_title == "My Channel"
     assert len(plan.details.file_sha256) == 64
+    assert not plan.export_outdated
     assert_nothing_saved(quick, exported)
     assert google.requests == []
 
@@ -127,21 +137,8 @@ def test_opening_the_screen_saves_and_chooses_nothing(
     ("over", "expected"),
     [
         ({"audience": ""}, "made for kids"),
-        ({"reviewed": False}, "review statement"),
-        ({"rights_confirmed": False}, "Confirm that the rights"),
-        ({"rights": None}, "rights status"),
-        ({"rights": rt.Rights(status=rt.UNKNOWN, source_title="T", creator="c")}, "not verified"),
-        (
-            {"rights": rt.Rights(status=rt.RESTRICTED, source_title="T", creator="c")},
-            "restricted",
-        ),
-        (
-            {"rights": rt.Rights(status=rt.PERMISSION, source_title="T", creator="c")},
-            "evidence",
-        ),
-        ({"rights": rt.Rights(status=rt.ORIGINAL)}, "Name the source"),
-        ({"visibility": "public"}, "Private or Unlisted"),
-        ({"visibility": ""}, "Private or Unlisted"),
+        ({"visibility": "scheduled"}, "Choose Private, Unlisted or Public"),
+        ({"visibility": ""}, "Choose Private, Unlisted or Public"),
         ({"title": ""}, "title is empty"),
         ({"title": "a <b> title"}, "< or >"),
         ({"description": ""}, "description is empty"),
@@ -150,6 +147,7 @@ def test_opening_the_screen_saves_and_chooses_nothing(
 def test_every_missing_answer_blocks_the_upload(
     quick: QuickUploadService,
     exported: ShortProject,
+    named: None,
     db_conn: sqlite3.Connection,
     google: Google,
     over: dict[str, object],
@@ -164,14 +162,67 @@ def test_every_missing_answer_blocks_the_upload(
     assert_nothing_saved(quick, exported)
 
 
-def test_unverified_rights_need_their_own_acknowledgement(
-    quick: QuickUploadService, exported: ShortProject, db_conn: sqlite3.Connection
+@pytest.mark.parametrize(
+    ("rights", "expected"),
+    [
+        (replace(NAMED, status=rt.RESTRICTED), "restricted"),
+        (replace(NAMED, status=rt.CREATIVE_COMMONS), "evidence"),
+        (rt.Rights(status=rt.ORIGINAL), "Name the source"),
+        (replace(NAMED, attribution_required="yes"), "Credit is required"),
+    ],
+)
+def test_a_problem_in_the_saved_rights_still_blocks(
+    quick: QuickUploadService,
+    exported: ShortProject,
+    db_conn: sqlite3.Connection,
+    google: Google,
+    rights: rt.Rights,
+    expected: str,
 ) -> None:
-    unknown = rt.Rights(status=rt.UNKNOWN, source_title="T", creator="c")
-    choices = answers(quick, exported.id, rights=unknown, rights_ack=True)
-    assert quick.plan(exported.id, choices, CHANNEL).needs_rights_ack
-    submit(quick, exported.id, choices)
+    quick.publishing.save_rights(exported.video_id, rights, confirmed=True)
+    choices = answers(quick, exported.id)
+    plan = quick.plan(exported.id, choices, CHANNEL)
+    assert expected in " ".join(plan.problems)
+    with pytest.raises(PublishError):
+        quick.submit(exported.id, choices, CHANNEL, plan.fingerprint)
+    assert upload_jobs(db_conn) == 0 and google.requests == []
+    assert quick.publishing.metadata(exported.id) is None
+
+
+def test_approval_confirms_unknown_rights_without_upgrading_them(
+    quick: QuickUploadService,
+    exported: ShortProject,
+    named: None,
+    db_conn: sqlite3.Connection,
+) -> None:
+    submit(quick, exported.id, answers(quick, exported.id))
+    saved = quick.publishing.rights(exported.video_id)
+    assert saved.status == rt.UNKNOWN and saved.user_confirmed and saved.reviewed_on
+    assert saved.creator == "someone" and not saved.evidence
+    assert quick.publishing.choices(exported.id)[1]  # recorded as unverified and accepted
+    review = quick.publishing.repo.latest_review(exported.id)
+    assert review is not None and CONFIRMATION[:80] in review.note
     assert upload_jobs(db_conn) == 1
+
+
+def test_confirmed_rights_are_left_as_the_owner_saved_them(
+    quick: QuickUploadService, exported: ShortProject
+) -> None:
+    own_the_source(quick, exported)
+    before = quick.publishing.rights(exported.video_id)
+    submit(quick, exported.id, answers(quick, exported.id))
+    assert quick.publishing.rights(exported.video_id) == before
+    assert not quick.publishing.choices(exported.id)[1]
+
+
+def test_a_changed_clip_is_reported_as_an_outdated_export(
+    quick: QuickUploadService, exported: ShortProject, named: None
+) -> None:
+    ShortRepository(quick.youtube.conn).save_config(
+        exported.id, replace(exported.config, end_s=exported.config.end_s - 1)
+    )
+    plan = quick.plan(exported.id, answers(quick, exported.id), CHANNEL)
+    assert plan.export_outdated and "Export it again" in " ".join(plan.problems)
 
 
 def test_no_channel_or_no_export_blocks_the_upload(
@@ -188,6 +239,7 @@ def test_no_channel_or_no_export_blocks_the_upload(
 def test_one_approval_uploads_exactly_what_was_shown_as_private(
     quick: QuickUploadService,
     exported: ShortProject,
+    named: None,
     db_conn: sqlite3.Connection,
     google: Google,
 ) -> None:
@@ -211,8 +263,62 @@ def test_one_approval_uploads_exactly_what_was_shown_as_private(
     assert body["snippet"]["tags"] == list(shown.tags)
 
 
+def test_a_chosen_public_upload_is_sent_as_public(
+    quick: QuickUploadService, exported: ShortProject, named: None, google: Google
+) -> None:
+    choices = answers(quick, exported.id, visibility="public")
+    shown = quick.plan(exported.id, choices, CHANNEL).details
+    assert shown is not None and shown.visibility == "public"
+    submit(quick, exported.id, choices)
+    finished = quick.youtube.run_upload(quick.youtube.records(exported.id)[0].id)
+    assert finished.status == yt.UPLOADED
+    body = json.loads(next(b for m, p, _, b in google.requests if p.startswith("/upload")))
+    assert body["status"]["privacyStatus"] == "public"
+
+
+MINE = "UC" + "m" * 22
+
+
+def test_only_the_owners_channel_may_receive_the_upload(
+    quick: QuickUploadService,
+    exported: ShortProject,
+    named: None,
+    db_conn: sqlite3.Connection,
+    google: Google,
+) -> None:
+    choices = answers(quick, exported.id)
+    quick.youtube.settings = quick.youtube.settings.model_copy(update={"youtube_channel_id": MINE})
+    plan = quick.plan(exported.id, choices, CHANNEL)
+    assert "not your channel" in " ".join(plan.problems)
+    with pytest.raises(PublishError, match="not your channel"):
+        quick.submit(exported.id, choices, CHANNEL, plan.fingerprint)
+    assert upload_jobs(db_conn) == 0 and google.requests == []
+    google.channel = {"id": MINE, "snippet": {"title": "Mine"}}
+    own = quick.plan(exported.id, choices, (MINE, "Mine"))
+    assert own.problems == ()
+    quick.submit(exported.id, choices, (MINE, "Mine"), own.fingerprint)
+    assert upload_jobs(db_conn) == 1
+
+
+def test_the_worker_sends_nothing_to_another_channel(
+    quick: QuickUploadService, exported: ShortProject, named: None, google: Google
+) -> None:
+    submit(quick, exported.id, answers(quick, exported.id))  # approved before the limit was set
+    quick.youtube.settings = quick.youtube.settings.model_copy(update={"youtube_channel_id": MINE})
+    record = quick.youtube.records(exported.id)[0]
+    with pytest.raises(UploadNotApprovedError, match="not your channel"):
+        quick.youtube.run_upload(record.id)
+    assert google.count("POST", "/upload") == 0
+
+
+@pytest.mark.parametrize("value", ["IftyEdits", "UC123", "UC" + "a" * 23])
+def test_a_mistyped_channel_id_is_rejected(value: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(youtube_channel_id=value)
+
+
 def test_details_that_differ_from_the_screen_are_refused(
-    quick: QuickUploadService, exported: ShortProject, db_conn: sqlite3.Connection
+    quick: QuickUploadService, exported: ShortProject, named: None, db_conn: sqlite3.Connection
 ) -> None:
     before = answers(quick, exported.id)
     shown = quick.plan(exported.id, before, CHANNEL).fingerprint
@@ -226,7 +332,7 @@ def test_details_that_differ_from_the_screen_are_refused(
 
 
 def test_a_rewritten_export_file_is_refused(
-    quick: QuickUploadService, exported: ShortProject, db_conn: sqlite3.Connection
+    quick: QuickUploadService, exported: ShortProject, named: None, db_conn: sqlite3.Connection
 ) -> None:
     choices = answers(quick, exported.id)
     plan = quick.plan(exported.id, choices, CHANNEL)
@@ -241,6 +347,7 @@ def test_a_rewritten_export_file_is_refused(
 def test_a_different_connected_channel_is_refused(
     quick: QuickUploadService,
     exported: ShortProject,
+    named: None,
     db_conn: sqlite3.Connection,
     google: Google,
 ) -> None:
@@ -254,7 +361,7 @@ def test_a_different_connected_channel_is_refused(
 
 
 def test_open_content_flags_are_never_replaced_silently(
-    quick: QuickUploadService, exported: ShortProject, db_conn: sqlite3.Connection
+    quick: QuickUploadService, exported: ShortProject, named: None, db_conn: sqlite3.Connection
 ) -> None:
     flag = sf.SafetyFlag(
         key="k1",
@@ -287,11 +394,10 @@ def test_open_content_flags_are_never_replaced_silently(
 
 
 def test_queued_and_repeated_uploads_need_care(
-    quick: QuickUploadService, exported: ShortProject, db_conn: sqlite3.Connection
+    quick: QuickUploadService, exported: ShortProject, named: None, db_conn: sqlite3.Connection
 ) -> None:
-    choices = answers(quick, exported.id)
-    submit(quick, exported.id, choices)
-    again = replace(choices, rights=None)
+    again = answers(quick, exported.id)
+    submit(quick, exported.id, again)
     queued = quick.plan(exported.id, again, CHANNEL)
     assert "already queued" in " ".join(queued.problems)
     quick.youtube.run_upload(quick.youtube.records(exported.id)[0].id)
@@ -302,7 +408,7 @@ def test_queued_and_repeated_uploads_need_care(
 
 
 def test_daily_limit_blocks_before_anything_is_saved(
-    quick: QuickUploadService, exported: ShortProject, monkeypatch: pytest.MonkeyPatch
+    quick: QuickUploadService, exported: ShortProject, named: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(quick.youtube, "limit_problem", lambda: "Daily limit reached.")
     choices = answers(quick, exported.id)
@@ -316,6 +422,7 @@ def test_daily_limit_blocks_before_anything_is_saved(
 def test_confirmed_rights_cover_the_next_short_of_the_same_video(
     quick: QuickUploadService,
     exported: ShortProject,
+    named: None,
     settings: Settings,
     db_conn: sqlite3.Connection,
     video: Video,
@@ -325,7 +432,9 @@ def test_confirmed_rights_cover_the_next_short_of_the_same_video(
         video.id, "k2", "Second part", 0.0, 20.0, exported.config
     )
     export(settings, db_conn, video, second)
-    submit(quick, second.id, answers(quick, second.id, rights=None, rights_confirmed=False))
+    first = quick.publishing.rights(video.id)
+    submit(quick, second.id, answers(quick, second.id))
+    assert quick.publishing.rights(video.id) == first
     assert upload_jobs(db_conn) == 2
 
 

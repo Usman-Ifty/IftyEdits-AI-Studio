@@ -260,3 +260,123 @@ def test_the_preview_video_sits_above_the_export_and_says_when_it_is_old(
     app.run()
     old = [c.value for c in app.caption if "earlier settings" in c.value]
     assert len(old) == 2 and "Press Preview video" in old[0] and "Press Export Short" in old[1]
+
+
+def test_the_time_frame_slider_sets_the_seconds_and_the_preview_follows(
+    app_env: None,
+    db_conn: sqlite3.Connection,
+    video: Video,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    picture = tmp_path / "still.png"
+    Image.new("RGB", (1280, 720), "#224466").save(picture)
+    monkeypatch.setattr(ShortService, "still", lambda *_: picture)  # stands in for FFmpeg
+    _analyse(db_conn, video)
+    app = _run()
+    _button(app, "Change the view from the preview time").click()
+    app.run()
+
+    def frame() -> Any:
+        return next(s for s in app.slider if s.label == "Time frame (s)")
+
+    def seconds(label: str) -> object:
+        return next(n for n in app.number_input if n.label == label).value
+
+    assert tuple(frame().value) == (1.5, 6.5)
+    frame().set_range(8.0, 12.3)
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert (seconds("From (s)"), seconds("To (s)")) == (8.0, 12.3)
+    assert _preview_at(app) == 8.0
+    frame().set_range(8.0, 15.0)  # the end moved: its last moment is shown
+    app.run()
+    assert _preview_at(app) == 14.5
+    frame().set_range(15.0, 15.0)  # handles together: the shortest stretch is kept
+    app.run()
+    assert tuple(frame().value) == (15.0, 15.5)
+    next(n for n in app.number_input if n.label == "From (s)").set_value(10.0)
+    app.run()
+    assert tuple(frame().value) == (10.0, 15.5)
+    _button(app, "Save").click()
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    saved = ShortRepository(db_conn).list_projects(video.id)[0].config
+    (change,) = saved.view_changes
+    assert (change.start_s - saved.start_s, change.end_s - saved.start_s) == (10.0, 15.5)
+
+
+def test_play_video_makes_a_video_of_unsaved_changes_and_replaces_a_stale_one(
+    app_env: None,
+    db_conn: sqlite3.Connection,
+    video: Video,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    picture = tmp_path / "still.png"
+    Image.new("RGB", (1280, 720), "#224466").save(picture)
+    monkeypatch.setattr(ShortService, "still", lambda *_: picture)  # stands in for FFmpeg
+    _analyse(db_conn, video)
+    app = _run()
+    repo = ShortRepository(db_conn)
+    project = repo.list_projects(video.id)[0]
+
+    def renders() -> list[str]:
+        return [r.status for r in repo.list_renders(project.id, KIND_PREVIEW)]
+
+    assert renders() == []  # nothing is made while only the picture is shown
+    next(c for c in app.segmented_control if c.label == "Preview as").set_value("Play video")
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert renders() == ["queued"]
+    app.run()
+    assert renders() == ["queued"]  # the same settings are asked for once
+    next(s for s in app.slider if s.label == "Left to right").set_value(80)
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert renders() == ["queued", "cancelled"]  # newest first
+    newest = repo.list_renders(project.id, KIND_PREVIEW)[0]
+    assert newest.config.crop_position == 0.8
+    assert repo.list_projects(video.id)[0].config == project.config  # nothing was saved
+
+    repo.mark_running(newest.id)
+    out = tmp_path / "preview.mp4"
+    out.write_bytes(b"not really a video")
+    repo.mark_succeeded(
+        newest.id,
+        output_path=out,
+        width=540,
+        height=960,
+        duration_s=20.0,
+        size_bytes=18,
+        has_audio=True,
+        encoder="libx264",
+    )
+    app.run()
+    assert renders() == ["succeeded", "cancelled"]
+    assert any(c.value.startswith("Your changes.") for c in app.caption)
+
+
+def test_a_failed_video_is_not_remade_until_asked(
+    app_env: None,
+    db_conn: sqlite3.Connection,
+    video: Video,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    picture = tmp_path / "still.png"
+    Image.new("RGB", (1280, 720), "#224466").save(picture)
+    monkeypatch.setattr(ShortService, "still", lambda *_: picture)
+    _analyse(db_conn, video)
+    app = _run()
+    repo = ShortRepository(db_conn)
+    project = repo.list_projects(video.id)[0]
+    next(c for c in app.segmented_control if c.label == "Preview as").set_value("Play video")
+    app.run()
+    repo.mark_failed(repo.list_renders(project.id)[0].id, "encoder broke")
+    app.run()
+    assert [r.status for r in repo.list_renders(project.id)] == ["failed"]
+    _button(app, "Try again").click()
+    app.run()
+    assert not app.exception, [e.value for e in app.exception]
+    assert [r.status for r in repo.list_renders(project.id)] == ["queued", "failed"]

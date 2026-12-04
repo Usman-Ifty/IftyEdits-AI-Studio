@@ -16,6 +16,12 @@ THUMBNAIL_SIZE = (1080, 1920)
 HEADLINE_MAX = 40
 PROMPT_MAX = 600
 IDEAS = 3
+MAX_BYTES = 2 * 1024 * 1024
+"""The largest thumbnail YouTube accepts; every stored picture stays within it."""
+OWN_TYPES = ("jpg", "jpeg", "png", "webp")
+OWN_MAX_MB = 20
+OWN_MAX_PIXELS = 50_000_000
+OWN_LONG_SIDE = 1920
 POSITIONS = ("top", "middle", "bottom")
 
 

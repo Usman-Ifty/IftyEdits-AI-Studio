@@ -1066,3 +1066,76 @@ migration ("duplicate column name") although it had been applied.
 
 Full suite with FFmpeg: 1879 passed, 1 skipped; Ruff, format and mypy clean. Checked in a browser on the real
 library without saving (desktop and 375 px). Sliders update on release, not while dragging.
+
+## Side-by-side videos and time frame slider (2026-11-29)
+
+The preview video and the exported Short are shown side by side, also on a narrow window. Each view
+change has a two-ended **Time frame** slider beside its seconds, and the preview shows the end that
+was moved.
+
+The live preview also has **Play video**: it renders a preview of the unsaved settings and a new
+one after each change, cancelling the one made for older settings. Fixed on the way: a model answer
+with every subtitle line empty was saved as the translation, so the video had no captions; it now
+falls back to the translation on this Mac, and such a saved file is translated again.
+
+Full suite with FFmpeg: 1885 passed, 1 skipped; Ruff, format and mypy clean. Checked in a browser on the real
+library without saving (desktop; side-by-side videos also at 375 px).
+
+## Shorter Upload page and own thumbnails (2026-11-29)
+
+The Upload page now asks only what YouTube asks; the rights questions and review boxes are replaced
+by one sentence beside **Approve and upload** (D59). An outdated export can be redone there. The
+thumbnail box takes the owner's own picture by file choice, drag or paste.
+
+Full suite with FFmpeg: 1899 passed, 1 skipped; Ruff, format and mypy clean. Checked in a browser
+on the real library: pasting a picture adds and selects it (the test picture was deleted
+afterwards), **Export it now** made a current export, and **Approve and upload** became available.
+It was not pressed; no real upload or thumbnail has been sent. Choosing a file through the upload
+button was tested only with Streamlit's test runner.
+
+## Public uploads (2026-11-29)
+
+The owner can choose **Public** for an upload; Private stays preselected (D60).
+
+Uploads can be limited to one channel with `IFTYEDITS_YOUTUBE_CHANNEL_ID` (D61): the first upload
+went to another channel than the owner's.
+
+Reconnecting or disconnecting now makes the Upload page read the channel again.
+
+Full suite with FFmpeg: 1906 passed, 1 skipped; Ruff, format and mypy clean. After the channel
+cache fix, one test was added and the 133 upload and YouTube tests passed. The channel block was
+seen working in the browser. No Public upload and no upload to the IftyEdits channel has been made:
+the sign-in still points to another channel.
+
+## No length limits and wider moment picking (2026-11-29)
+
+Length and size limits are off by default, long videos give up to 48 parts chosen from the replay
+graph and loudness, and the AI judges up to 120 moments in two requests (D62). Tested with fake
+downloaders and models only: no real long stream has been produced since this change.
+
+Full suite with FFmpeg: 1923 passed, 1 skipped and 1 failed, a test that expected a 99 h video to
+be refused by default. It now sets the limit, and one test checks the video is accepted without
+it. Its file and the highlight tests then passed (66); the full suite was not repeated.
+
+## Stricter picking, joined Shorts, reach and What to Clip (2026-11-29)
+
+Stricter AI scoring with a final round and a score floor; Shorts joined from several moments
+(D63). New Analytics tabs **Reach** and **Best upload time**, the previous page as **Videos**, a
+new **What to Clip** page and migration `0014_reach_research.sql` (D64).
+
+Reach, upload time and research are tested with a fake client only; no real YouTube refresh or
+search has been verified. Joining is tested with FFmpeg on generated media; no real AI picking run
+has been made since the change.
+
+## TikTok view on Upload (2026-11-29)
+
+The Upload page prepares a Short for posting on TikTok by hand (D65). Tested with Streamlit's test
+runner; no real TikTok post has been made.
+
+## Remote access with Tailscale (2026-12-04)
+
+Tailscale Serve gives the dashboard a private address (D66). Checked from the Mac: the page, health
+check, script files tried and the live connection answered through the private address, and a
+connection from another website's origin was refused. The built-in browser blocked the files, so
+the page was not seen rendered there. The owner reported that the address opens on their phone;
+making or uploading a Short from the phone has not been tried.

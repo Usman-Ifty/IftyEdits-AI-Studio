@@ -18,6 +18,10 @@ from iftyedits.core.clip_models import ClipDecision
 from iftyedits.core.errors import LlmError, LlmFormatError, LlmUnavailableError
 from iftyedits.core.models import StoredSegment
 from iftyedits.services.ai_clips import (
+    CLIP_TEXT_LIMIT,
+    FINALISTS,
+    MAX_RANKED,
+    RANK_BATCH,
     ClipRanker,
     SubtitleWriter,
     load_picks,
@@ -79,6 +83,75 @@ def test_nothing_to_rank_asks_nothing(settings: Settings) -> None:
     assert model.prompts == []
 
 
+def every(count: int) -> str:
+    return picks(*((n, 50, "t") for n in range(1, count + 1)))
+
+
+def test_many_moments_are_ranked_in_batches(settings: Settings) -> None:
+    model = Model(every(RANK_BATCH), every(MAX_RANKED - RANK_BATCH), every(FINALISTS))
+    many = [cand(n, 80) for n in range(1, MAX_RANKED + 11)]
+    found = ClipRanker(settings, model).rank("d" * 64, "S", many, [])
+    assert len(model.prompts) == 3
+    assert [system for system, _ in model.prompts].count(prompts.FINAL_SYSTEM) == 1
+    assert set(found) == {c.key for c in many[:MAX_RANKED]}
+
+
+def test_a_later_failed_batch_keeps_the_earlier_picks(settings: Settings) -> None:
+    model = Model(every(RANK_BATCH), "no json")
+    many = [cand(n, 80) for n in range(1, MAX_RANKED + 1)]
+    found = ClipRanker(settings, model).rank("e" * 64, "S", many, [])
+    assert len(found) == RANK_BATCH and load_picks(settings, "e" * 64) == found
+
+
+def test_the_final_round_decides_the_order(settings: Settings) -> None:
+    first = picks(*((n, 90 if n <= FINALISTS else 80, "t") for n in range(1, 31)))
+    again = picks(*((n, 95 if n == 7 else 60, "t") for n in range(1, FINALISTS + 1)))
+    many = [cand(n, 80) for n in range(1, 31)]
+    found = ClipRanker(settings, Model(first, again)).rank("7" * 64, "S", many, [])
+    assert found["key0007"].score == 95 and found["key0001"].score == 60
+    assert found["key0030"].score == 60  # never above the weakest finalist
+
+
+def test_a_failed_final_round_keeps_the_first_scores(settings: Settings) -> None:
+    model = Model(every(FINALISTS + 5), "no json")
+    many = [cand(n, 80) for n in range(1, FINALISTS + 6)]
+    found = ClipRanker(settings, model).rank("6" * 64, "S", many, [])
+    assert len(found) == FINALISTS + 5 and {p.score for p in found.values()} == {50}
+
+
+def test_weak_moments_are_left_out_when_strong_ones_exist() -> None:
+    found = [cand(1, 90), cand(2, 80), cand(3, 70)]
+    scores = {"key0001": 90, "key0002": 50}
+    picked = select_candidates(found, ProductionOptions(max_clips=3), scores)
+    assert [c.rank for c in picked] == [1]
+
+
+def test_without_a_strong_moment_the_best_are_still_made() -> None:
+    found = [cand(1, 90), cand(2, 80)]
+    picked = select_candidates(
+        found, ProductionOptions(max_clips=2), {"key0001": 45, "key0002": 50}
+    )
+    assert [c.rank for c in picked] == [2, 1]
+
+
+def test_a_replayed_moment_is_judged_however_low_the_app_ranked_it(settings: Settings) -> None:
+    model = Model(every(RANK_BATCH), every(MAX_RANKED - RANK_BATCH), every(FINALISTS))
+    many = [cand(n, 80) for n in range(1, MAX_RANKED + 11)]
+    last = many[-1].key
+    found = ClipRanker(settings, model).rank("f" * 64, "S", many, [], {last})
+    assert last in found
+
+
+def test_a_long_transcript_keeps_its_start_and_its_payoff(settings: Settings) -> None:
+    middle = "word " * CLIP_TEXT_LIMIT
+    model = Model(picks((1, 50, "t")))
+    ClipRanker(settings, model).rank(
+        "9" * 64, "S", [cand(1, 80)], [seg(100, 110, f"the hook {middle} the payoff")]
+    )
+    user = model.prompts[0][1]
+    assert "the hook" in user and "the payoff" in user and len(user) < CLIP_TEXT_LIMIT * 2
+
+
 def test_bad_pick_rows_are_dropped() -> None:
     reply = json.dumps(
         {"picks": ["x", {"id": "1"}, {"id": 1, "score": True}, {"id": 1, "score": -5}]}
@@ -104,6 +177,14 @@ def test_subtitles_keep_the_timing_of_the_speech() -> None:
 def test_a_missing_subtitle_line_is_an_error() -> None:
     with pytest.raises(LlmFormatError, match="1 subtitle"):
         parse_lines(lines("one"), 2)
+
+
+def test_subtitles_that_are_all_empty_are_an_error() -> None:
+    with pytest.raises(LlmFormatError, match="no subtitle text"):
+        SubtitleWriter(Model(lines("", ""))).write(
+            [seg(1, 2, "kya"), seg(3, 4, "karun")], "hi", "Stream", 0.0
+        )
+    assert SubtitleWriter(Model()).write([], "hi", "Stream", 0.0) == []
 
 
 def test_ai_scores_order_the_selection_and_set_the_minimum() -> None:

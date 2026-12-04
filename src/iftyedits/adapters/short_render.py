@@ -349,6 +349,16 @@ def _audio_chain(config: ShortConfig, duration_s: float, limiter: bool) -> str:
     return "[0:a:0]" + ",".join(steps) + "[a]"
 
 
+def join_args(parts: Sequence[Path], listing: Path, output: Path, *, audio: bool) -> list[str]:
+    """FFmpeg arguments that play finished parts one after another. The picture is copied as
+    it is; the sound is encoded again so that the joins stay clean."""
+    lines = "".join(f"file {_concat_quote(part)}\n" for part in parts)
+    listing.write_text(lines, encoding="utf-8")
+    args = ["-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-c:v", "copy"]
+    args += ["-c:a", "aac", "-b:a", "160k", "-ar", "48000"] if audio else ["-an"]
+    return [*args, "-movflags", "+faststart", "-f", "mp4", str(output)]
+
+
 def build_args(
     config: ShortConfig,
     *,
