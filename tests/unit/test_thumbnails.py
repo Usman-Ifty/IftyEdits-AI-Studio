@@ -44,6 +44,7 @@ from iftyedits.services.youtube_upload import (
 from iftyedits.storage.shorts import ShortProject
 from iftyedits.storage.thumbnails import thumbnail_folder, thumbnail_path
 from tests.unit.test_ai_providers import Reply, Stub, serve  # noqa: F401
+from tests.unit.test_caption_hindi import needs_hindi
 from tests.unit.test_phase69_validation import export, project, video  # noqa: F401
 from tests.unit.test_quick_upload import (  # noqa: F401
     CHANNEL,
@@ -141,7 +142,10 @@ def test_every_look_draws_a_full_size_picture(look: str, position: str) -> None:
     assert ImageChops.difference(picture, plain).getbbox() is not None
 
 
-@pytest.mark.parametrize("headline", ["Supercalifragilisticexpialidocious", "क्या हुआ"])
+@pytest.mark.parametrize(
+    "headline",
+    ["Supercalifragilisticexpialidocious", pytest.param("क्या हुआ", marks=needs_hindi)],
+)
 def test_long_words_and_hindi_can_be_drawn(headline: str) -> None:
     picture = render_design(Image.new("RGB", (1920, 1080)), th.Design(headline))
     assert picture.size == th.THUMBNAIL_SIZE
