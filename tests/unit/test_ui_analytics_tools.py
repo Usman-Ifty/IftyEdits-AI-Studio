@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from streamlit.testing.v1 import AppTest
 
 from tests.unit.test_ui_publish import _page, app_env, seeded  # noqa: F401
@@ -89,3 +91,24 @@ def test_daily_page_shows_items_and_approve_needs_a_finished_short(
     approve = next(b for b in app.button if b.label == "Approve")
     assert approve.disabled  # still "Preparing", so it cannot be approved
     assert any("No background worker is running" in c.value for c in app.caption)
+
+
+def test_settings_page_saves_a_valid_change_to_env_and_refuses_an_invalid_one(
+    app_env: None,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    import os
+
+    home = Path(os.environ["IFTYEDITS_HOME"])
+    app = _page("settings.py").run()
+    assert not app.exception
+    field = next(n for n in app.number_input if n.label == "Most suggestions per video")
+    field.set_value(40)
+    next(b for b in app.button if b.label == "Save settings").click().run()
+    assert any("Saved to .env" in s.value for s in app.success)
+    assert "IFTYEDITS_CLIP_MAX_CANDIDATES=40" in (home / ".env").read_text(encoding="utf-8")
+    field = next(n for n in app.number_input if n.label == "Most suggestions per video")
+    field.set_value(900)
+    next(b for b in app.button if b.label == "Save settings").click().run()
+    assert any("Not saved" in t.value for t in app.toast)
+    assert "=900" not in (home / ".env").read_text(encoding="utf-8")

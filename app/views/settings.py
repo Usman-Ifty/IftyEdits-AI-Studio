@@ -25,10 +25,12 @@ from iftyedits.adapters.ai_router import (
     save_choices,
 )
 from iftyedits.adapters.llm import endpoint_host, is_local
-from iftyedits.config import Settings
+from iftyedits.config import Settings, project_home
 from iftyedits.core import usage as ai_us
+from iftyedits.core.errors import IftyEditsError
 from iftyedits.core.usage import estimate_cost
 from iftyedits.pipeline.jobs import JobQueue
+from iftyedits.services import settings_editor
 from iftyedits.services.preferences import Preferences
 from iftyedits.storage.ai import AiRepository
 from iftyedits.storage.db import open_database, schema_version
@@ -253,8 +255,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tab_storage, tab_processing, tab_ai, tab_youtube, tab_diag = st.tabs(
-    ["Storage", "Processing", "AI writing and review", "YouTube", "Diagnostics"],
+tab_storage, tab_processing, tab_edit, tab_ai, tab_youtube, tab_diag = st.tabs(
+    ["Storage", "Processing", "Edit settings", "AI writing and review", "YouTube", "Diagnostics"],
     key="settings-tab",
     on_change="rerun",
 )
@@ -324,6 +326,53 @@ with tab_processing:
     )
     st.caption(
         "Per-run options (clip count, layout, subtitle style) are on Home, under More options."
+    )
+
+with tab_edit:
+    st.write(
+        "These values are saved to the `.env` file next to the app. They apply the next time "
+        "the app and the worker start. Secrets such as API keys are never edited here."
+    )
+    saved_env = settings_editor.read_env(project_home())
+    with st.form("settings-edit"):
+        changes: dict[str, object] = {}
+        for field in settings_editor.EDITABLE.values():
+            current = getattr(settings, field.name)
+            key = f"set-{field.name}"
+            if field.kind == "bool":
+                changes[field.name] = st.toggle(
+                    field.label, value=bool(current), key=key, help=field.help
+                )
+            elif field.kind == "int":
+                changes[field.name] = int(
+                    st.number_input(
+                        field.label, value=int(current), step=1, key=key, help=field.help
+                    )
+                )
+            else:
+                changes[field.name] = float(
+                    st.number_input(
+                        field.label, value=float(current), step=1.0, key=key, help=field.help
+                    )
+                )
+        confirm_public = st.checkbox(
+            "I understand that turning private-only off allows public and scheduled uploads "
+            "(each still needs my approval).",
+            key="set-allow-public",
+        )
+        saved = st.form_submit_button("Save settings", type="primary")
+    if saved:
+        diff = {k: v for k, v in changes.items() if v != getattr(settings, k)}
+        try:
+            if not diff:
+                st.info("Nothing changed.")
+            else:
+                settings_editor.save(project_home(), diff, allow_public=confirm_public)
+                st.success("Saved to .env. Restart the app and the worker to use it.")
+        except IftyEditsError as exc:
+            notify.error(exc)
+    st.caption(
+        f"Settings file: {project_home() / '.env'}. Saved there now: {len(saved_env)} value(s)."
     )
 
 with tab_ai, closing(open_database(settings.db_path)) as conn:

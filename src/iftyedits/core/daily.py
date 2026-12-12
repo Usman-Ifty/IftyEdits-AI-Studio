@@ -82,3 +82,39 @@ def next_status(attempts: int, render_status: str) -> tuple[str, int]:
     if render_status == "failed":
         return (FAILED, attempts + 1) if attempts + 1 >= MAX_ATTEMPTS else (PROPOSED, attempts + 1)
     return PROPOSED, attempts
+
+
+MIN_PER_CATEGORY = 3
+"""Videos with real view counts a category needs before its results move any ranking."""
+MAX_BOOST = 8.0
+"""The most points a category's own results can add or remove."""
+
+
+def _median(values: Sequence[int]) -> float:
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    return float(ordered[mid]) if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def performance_boost(results: Sequence[tuple[str, int]]) -> dict[str, float]:
+    """Score adjustment per clip category from how your own published Shorts performed.
+
+    ``results`` holds ``(category, views)`` for videos whose views were actually read. A
+    category needs ``MIN_PER_CATEGORY`` of them and so does the rest of your Shorts it is
+    compared with: a better median earns up to ``MAX_BOOST`` points, a worse one loses as many.
+    Small samples move nothing, so one lucky video cannot steer the queue.
+    """
+    groups: dict[str, list[int]] = {}
+    for category, count in results:
+        groups.setdefault(category, []).append(count)
+    boost: dict[str, float] = {}
+    for category, own in groups.items():
+        rest = [count for name, count in results if name != category]
+        if len(own) < MIN_PER_CATEGORY or len(rest) < MIN_PER_CATEGORY:
+            continue
+        baseline = _median(rest)
+        if baseline <= 0:
+            continue
+        ratio = _median(own) / baseline
+        boost[category] = round(max(-MAX_BOOST, min(MAX_BOOST, (ratio - 1.0) * MAX_BOOST)), 2)
+    return boost

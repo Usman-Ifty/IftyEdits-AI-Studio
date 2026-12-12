@@ -239,3 +239,13 @@ def test_worker_daily_tick_is_harmless_when_off_and_never_raises(settings) -> No
         assert worker.process_one() is False
     finally:
         worker.close()
+
+
+def test_performance_boost_needs_enough_real_results_and_is_capped() -> None:
+    assert dq.performance_boost([("story", 100), ("story", 90)]) == {}
+    mixed = [("story", 1000)] * 3 + [("tip", 10)] * 3 + [("rare", 5000)]
+    boost = dq.performance_boost(mixed)
+    assert "rare" not in boost  # one video moves nothing
+    assert boost["story"] > 0 > boost["tip"]
+    assert all(abs(v) <= dq.MAX_BOOST for v in boost.values())
+    assert dq.performance_boost([("a", 0)] * 5) == {}

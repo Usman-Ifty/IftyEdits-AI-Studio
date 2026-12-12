@@ -18,6 +18,7 @@ from iftyedits.core import daily as dq
 from iftyedits.core.clip_models import ClipDecision
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.shorts import ShortService
+from iftyedits.storage.analytics import AnalyticsRepository
 from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.daily import DailyRepository, QueueItem, SettingsRepository
 from iftyedits.storage.publishing import PublishRepository
@@ -61,6 +62,7 @@ class DailyQueueService:
         self.clips = ClipRepository(conn)
         self.publishing = PublishRepository(conn)
         self.renders = ShortRepository(conn)
+        self.analytics = AnalyticsRepository(conn)
 
     # ---------------------------------------------------------------- settings
 
@@ -163,8 +165,15 @@ class DailyQueueService:
             report.proposed.append(item.id)
             self._request(item, report)
 
+    def boosts(self) -> dict[str, float]:
+        """Score nudges per clip category from the views your own Shorts really got."""
+        return dq.performance_boost(
+            [(v.category, v.views) for v in self.analytics.latest() if v.views is not None]
+        )
+
     def _picks(self, report: TickReport) -> list[dq.Pick]:
         picks: list[dq.Pick] = []
+        boost = self.boosts()
         for video_id, analysis in self.clips.current_by_video().items():
             problem = dq.rights_problem(self.publishing.get_rights(video_id))
             if problem:
@@ -178,9 +187,15 @@ class DailyQueueService:
                         video_id,
                         cand.key,
                         cand.title,
-                        cand.score,
+                        min(100.0, max(0.0, cand.score + boost.get(cand.category, 0.0))),
                         cand.confidence,
-                        cand.explanation,
+                        cand.explanation
+                        + (
+                            f" Adjusted by {boost[cand.category]:+.1f} from how your "
+                            f"{cand.category} Shorts performed."
+                            if cand.category in boost
+                            else ""
+                        ),
                     )
                 )
         return picks

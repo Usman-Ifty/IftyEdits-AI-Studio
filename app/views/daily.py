@@ -36,6 +36,7 @@ with closing(open_database(settings.db_path)) as conn:
     today = service.repo.on_date(datetime.now(UTC).date().isoformat())
     recent = service.repo.recent(30)
     workers = JobQueue(conn).live_workers()
+    boosts = service.boosts()
     renders = ShortRepository(conn)
     latest: dict[int, ShortRender] = {}
     for i in today:
@@ -134,6 +135,23 @@ for item in today:
         ):
             st.session_state[chrome.UPLOAD_PROJECT_KEY] = item.project_id
             st.switch_page("views/upload.py")
+
+st.subheader("What your results are teaching the queue")
+if boosts:
+    st.dataframe(
+        [{"Clip type": c, "Score adjustment": f"{b:+.1f}"} for c, b in sorted(boosts.items())],
+        hide_index=True,
+        width="stretch",
+    )
+    st.caption(
+        f"From the real view counts of your own Shorts, at least {dq.MIN_PER_CATEGORY} per type, "
+        f"at most {dq.MAX_BOOST:g} points either way."
+    )
+else:
+    st.caption(
+        f"Nothing yet: a clip type needs {dq.MIN_PER_CATEGORY} of your published Shorts with "
+        "refreshed view counts (Insights) before it moves any ranking."
+    )
 
 st.subheader("History")
 if recent:
