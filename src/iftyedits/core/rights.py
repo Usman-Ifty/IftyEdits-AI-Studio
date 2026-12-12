@@ -174,3 +174,24 @@ def hint_from_site(license_text: str | None) -> str:
         f"The site reported the license “{license_text}”. That is only a label on the page: "
         "check the original video and the license terms yourself before choosing a status."
     )
+
+
+def cleared_problem(rights: Rights | None) -> str:
+    """Why a source may not go into automatic production or an upload (empty when cleared).
+
+    Needs the owner's own confirmation of a status that claims the right to use the material,
+    plus the evidence that status requires. Unknown, requested, restricted and merely
+    Creative Commons / public domain records are never enough on their own: the owner first
+    verifies the licence and records it as a verified license with evidence.
+    """
+    if rights is None:
+        return "No rights record: the source's ownership or permission is unknown."
+    if rights.status not in CLEARED:
+        return f"Rights status is “{rights.label}”, which is not cleared for automatic use."
+    if not (rights.user_confirmed and rights.reviewed_on):
+        return "The rights record has not been confirmed by you yet."
+    if rights.needs_evidence and not rights.evidence_recorded:
+        return "The rights record claims permission but holds no evidence."
+    if rights.expires_on and rights.reviewed_on and rights.expires_on < rights.reviewed_on:
+        return "The recorded permission has expired."
+    return ""

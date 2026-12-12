@@ -22,6 +22,7 @@ navigation = st.navigation(
     {
         "Today": [
             st.Page("views/home.py", title="Today", icon=":material/home:", default=True),
+            st.Page("views/daily.py", title="Daily Queue", icon=":material/today:"),
         ],
         "Discover": [
             st.Page("views/research.py", title="Discover", icon=":material/travel_explore:"),

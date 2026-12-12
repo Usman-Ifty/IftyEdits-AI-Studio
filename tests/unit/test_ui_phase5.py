@@ -18,6 +18,7 @@ from tests.conftest import MakeMedia
 APP = Path(__file__).resolve().parents[2] / "app"
 SECTIONS = [
     "Today",
+    "Daily Queue",
     "Discover",
     "Import",
     "My Videos",

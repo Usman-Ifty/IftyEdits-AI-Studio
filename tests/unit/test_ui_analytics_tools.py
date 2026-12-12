@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from streamlit.testing.v1 import AppTest
 
-from tests.unit.test_ui_publish import _page, app_env  # noqa: F401
+from tests.unit.test_ui_publish import _page, app_env, seeded  # noqa: F401
 
 
 def test_doctor_without_data_asks_for_a_refresh_and_lists_what_it_cannot_see(
@@ -58,3 +58,34 @@ def test_discover_shows_saved_results_split_by_audience(app_env: None) -> None: 
     text = " ".join(m.value for m in [*app.subheader, *app.caption])
     assert "Possible content gaps" in text
     assert "none is shown" in text  # search volume and competition are not invented
+
+
+def test_daily_page_shows_items_and_approve_needs_a_finished_short(
+    seeded: int,  # noqa: F811
+) -> None:
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from iftyedits.config import Settings
+    from iftyedits.storage.daily import DailyRepository
+    from iftyedits.storage.db import open_database
+    from iftyedits.storage.shorts import ShortRepository
+
+    with closing(open_database(Settings.from_env().db_path)) as conn:
+        project = ShortRepository(conn).get_project(seeded)
+        assert project is not None
+        DailyRepository(conn).add(
+            datetime.now(UTC).date().isoformat(),
+            project.video_id,
+            "k",
+            "A prepared Short",
+            77.0,
+            "why",
+            project.id,
+        )
+    app = _page("daily.py").run()
+    assert not app.exception
+    assert any("A prepared Short" in m.value for m in app.markdown)
+    approve = next(b for b in app.button if b.label == "Approve")
+    assert approve.disabled  # still "Preparing", so it cannot be approved
+    assert any("No background worker is running" in c.value for c in app.caption)

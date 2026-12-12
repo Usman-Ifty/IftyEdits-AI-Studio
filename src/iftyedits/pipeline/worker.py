@@ -12,6 +12,7 @@ import os
 import socket
 import sqlite3
 import threading
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -61,6 +62,7 @@ from iftyedits.pipeline.jobs import (
 from iftyedits.services import highlights
 from iftyedits.services.ai_clips import ClipRanker, SceneChooser, load_picks
 from iftyedits.services.clip_analysis import ClipAnalysisService
+from iftyedits.services.daily_queue import DailyQueueService
 from iftyedits.services.ingest import IngestService, build_vault
 from iftyedits.services.media_prep import MediaPrepService, clean_partials
 from iftyedits.services.production import (
@@ -196,6 +198,7 @@ class Worker:
         heartbeat_interval_s: float = 2.0,
         stale_after_s: float = 60.0,
         max_attempts: int = 3,
+        daily_interval_s: float = 60.0,
     ) -> None:
         self.settings = settings
         self.worker_id = worker_id or f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
@@ -203,6 +206,7 @@ class Worker:
         self.heartbeat_interval_s = heartbeat_interval_s
         self.stale_after_s = stale_after_s
         self.max_attempts = max_attempts
+        self.daily_interval_s = daily_interval_s
         self.conn = open_database(settings.db_path)
         self.queue = JobQueue(self.conn)
         self.processing = ProcessingRepository(self.conn)
@@ -319,7 +323,11 @@ class Worker:
             if stale_renders:
                 logger.warning("Marked %d interrupted Short render(s) as failed", stale_renders)
             self.models.clean_staging()
+            last_daily = float("-inf")
             while not stop.is_set():
+                if time.monotonic() - last_daily >= self.daily_interval_s:
+                    last_daily = time.monotonic()
+                    self.daily_tick()
                 if self.process_one():
                     processed += 1
                     continue
@@ -330,6 +338,26 @@ class Worker:
         finally:
             self.queue.remove_worker(self.worker_id)
         return processed
+
+    def daily_tick(self) -> None:
+        """Follow and plan the daily queue. A failure is logged and never stops the worker."""
+        try:
+            service = DailyQueueService(self.conn)
+            if service.config().enabled or service.repo.with_status("proposed"):
+                service.shorts = self.shorts()  # built only when the queue has work to do
+            report = service.tick()
+        except Exception:
+            logger.exception("Daily queue tick failed")
+            return
+        if report.proposed or report.ready or report.failed:
+            logger.info(
+                "Daily queue: %d proposed, %d ready, %d failed",
+                len(report.proposed),
+                len(report.ready),
+                len(report.failed),
+            )
+        for error in report.errors:
+            logger.warning("Daily queue: %s", error)
 
     def process_one(self) -> bool:
         """Claim and run one job. Returns False if the queue was empty."""
