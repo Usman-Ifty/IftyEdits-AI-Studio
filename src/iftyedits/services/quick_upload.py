@@ -43,7 +43,7 @@ CONFIRMATION = (
 """Shown beside the button. Pressing it stands for every item in ``readiness.USER_CHECKS``."""
 
 REVIEW_NOTE = "Approved on the Upload page. " + CONFIRMATION
-RIGHTS_PAGE = "on the Upload package page (switch on “Show all tools”, then open Clip Editor)"
+RIGHTS_PAGE = "on the Upload package page (open Clip Editor under Create)"
 
 
 @dataclass(frozen=True, slots=True)

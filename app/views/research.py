@@ -1,4 +1,4 @@
-"""What to Clip: what got views on a topic lately, and who made it. Read only."""
+"""Discover: what got views on a topic lately, and who made it. Read only."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ settings = Settings.from_env()
 TRENDS = "https://trends.google.com/trends/explore?gprop=youtube&q="
 
 st.markdown(
-    theme.hero("What to Clip", "See what is getting views now, and who is making it."),
+    theme.hero("Discover", "See what is getting views now, and who is making it."),
     unsafe_allow_html=True,
 )
 
@@ -103,6 +103,34 @@ else:
                 sort="-Videos", color="#3987e5", x_label="Videos using the word", y_label="",
             )  # fmt: skip
             st.caption("From titles and tags. It shows what creators write, not what people type.")
+
+        st.subheader("Audience, freshness and rights")
+        st.caption(
+            "Measured: views, age, licence field. Estimated: the audience is read from each "
+            "title's wording, and speed is compared only with this search's own median. "
+            "Search volume and competition are not available from YouTube, so none is shown."
+        )
+        now = datetime.now(UTC)
+        groups = rs.split_by_audience(research.videos)
+        tabs = st.tabs([f"{name} ({len(items)})" for name, items in groups.items()])
+        for tab, items in zip(tabs, groups.values(), strict=True):
+            with tab:
+                if items:
+                    st.dataframe(
+                        show.audience_rows(items, now),
+                        hide_index=True,
+                        width="stretch",
+                        column_config={"Link": st.column_config.LinkColumn(display_text="Open")},
+                    )
+                else:
+                    st.info("No results written for this audience in this search.")
+        open_gaps = rs.gaps(research.videos, research.words, now)
+        st.subheader("Possible content gaps")
+        if open_gaps:
+            st.dataframe(show.gap_rows(open_gaps), hide_index=True, width="stretch")
+            st.caption("Estimate from this search only: few channels, faster than typical.")
+        else:
+            st.info("No gap stood out in these results.")
 
 st.subheader("What people search")
 if channel is not None and channel[1].search_terms:

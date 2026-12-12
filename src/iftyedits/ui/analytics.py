@@ -68,3 +68,38 @@ def comparison_rows(comparison: Comparison) -> list[dict[str, str]]:
         }
         for g in comparison.groups
     ]
+
+
+def audience_summary(videos: Sequence[TrackedVideo]) -> list[dict[str, str]]:
+    """Measured totals per audience, read from each video's title wording.
+
+    Only videos with a refreshed view count are counted; the rest are named, not zeroed.
+    """
+    from iftyedits.core.research import ENGLISH, URDU_HINDI, Found, audience
+
+    groups: dict[str, list[TrackedVideo]] = {ENGLISH: [], URDU_HINDI: []}
+    for v in videos:
+        found = Found(v.video_id, v.title or v.project_title, "", "", "", 0)
+        groups[audience(found)].append(v)
+    rows = []
+    for name, items in groups.items():
+        counted = [v for v in items if v.views is not None]
+        percents = sorted(v.avg_view_percent for v in counted if v.avg_view_percent is not None)
+        mid = len(percents) // 2
+        median = (
+            None
+            if not percents
+            else percents[mid]
+            if len(percents) % 2
+            else (percents[mid - 1] + percents[mid]) / 2
+        )
+        rows.append(
+            {
+                "Audience (from title wording)": name,
+                "Videos": str(len(items)),
+                "Not yet refreshed": str(len(items) - len(counted)),
+                "Total views": f"{sum(v.views or 0 for v in counted):,}",
+                "Median watched": "-" if median is None else f"{median:.0f}%",
+            }
+        )
+    return rows

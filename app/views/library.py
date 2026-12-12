@@ -48,7 +48,7 @@ with closing(open_database(settings.db_path)) as conn:
 
 if not videos:
     st.info(
-        "No videos yet. Open **Import** (Show all tools) to paste a YouTube link or add a "
+        "No videos yet. Open **Import** under Create to paste a YouTube link or add a "
         "local file, "
         "or **Guides & Help** for a short walkthrough."
     )

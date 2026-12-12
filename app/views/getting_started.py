@@ -32,8 +32,8 @@ st.subheader("The fast way")
 st.markdown(
     theme.steps(
         [
-            "Open Home and paste a YouTube link. For a video file on this Mac, switch on "
-            "Show all tools and open Import.",
+            "Open Today and paste a YouTube link. For a video file on this Mac, open "
+            "Import under Create.",
             "Press Get Shorts. One job downloads or copies the video, prepares the "
             "audio, transcribes the speech, finds the best moments and renders each one.",
             "Watch the stages on Processing Queue. You can cancel at any time; "

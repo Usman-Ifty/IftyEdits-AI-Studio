@@ -190,3 +190,133 @@ def topics(videos: Sequence[Found], query: str) -> list[Topic]:
         if len(views) >= MIN_TOPIC_VIDEOS
     ]
     return sorted(found, key=lambda t: (-t.videos, -t.views, t.word))[:MAX_TOPICS]
+
+
+ENGLISH = "English / global"
+URDU_HINDI = "Urdu / Hindi (Pakistan-India)"
+_NATIVE_SCRIPT = re.compile(r"[؀-ۿݐ-ݿऀ-ॿ]")
+_ROMAN_MARKERS = frozenset(  # country names are left out: English titles use them too
+    [
+        "hai",
+        "hain",
+        "nahi",
+        "nahin",
+        "kya",
+        "kyun",
+        "kaise",
+        "bhai",
+        "yaar",
+        "acha",
+        "accha",
+        "bohat",
+        "bahut",
+        "mera",
+        "meri",
+        "tum",
+        "aap",
+        "ka",
+        "ki",
+        "ke",
+        "ko",
+        "se",
+        "mein",
+        "ne",
+        "pe",
+        "par",
+        "aur",
+        "toh",
+        "tha",
+        "thi",
+        "karo",
+        "kar",
+        "raha",
+        "rahi",
+        "gaya",
+        "liye",
+        "wala",
+        "wali",
+        "hindi",
+        "urdu",
+        "desi",
+    ]
+)
+_ROMAN_NEEDED = 2
+"""Roman-script titles need this many marker words, so one stray word does not decide it."""
+
+
+def audience(video: Found) -> str:
+    """Which audience a result is written for, read from its own title and tags.
+
+    Native Urdu, Arabic-script or Devanagari text counts as Urdu / Hindi. Roman-script titles
+    count only with at least two common Roman Urdu or Hindi words. It is a reading of the
+    wording, not of who watches, so the page labels it as such.
+    """
+    text = " ".join((video.title, *video.tags))
+    if _NATIVE_SCRIPT.search(text):
+        return URDU_HINDI
+    markers = sum(1 for w in _WORD.findall(text.lower()) if w in _ROMAN_MARKERS)
+    return URDU_HINDI if markers >= _ROMAN_NEEDED else ENGLISH
+
+
+def rights_label(video: Found) -> str:
+    """What the licence field allows. Never a guarantee that reuse is safe."""
+    if video.license == CREATIVE_COMMONS:
+        return "Creative Commons: confirm the uploader owns it and credit them"
+    return "Standard licence: needs the creator's permission"
+
+
+def age_days(video: Found, now: datetime) -> float | None:
+    """Days since publishing, or None when the date is missing."""
+    published = parse_time(video.published_at)
+    return None if published is None else max(0.0, (now - published).total_seconds() / 86400)
+
+
+def momentum(videos: Sequence[Found], now: datetime) -> dict[str, float]:
+    """Each video's views per day divided by the median of this search (measured, relative).
+
+    1.0 means as fast as a typical result. It compares only the videos in this one search.
+    """
+    rates = {v.video_id: views_per_day(v, now) for v in videos}
+    ordered = sorted(rates.values())
+    if not ordered:
+        return {}
+    mid = len(ordered) // 2
+    median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    if median <= 0:
+        return {}
+    return {vid: rate / median for vid, rate in rates.items()}
+
+
+def split_by_audience(videos: Sequence[Found]) -> dict[str, list[Found]]:
+    """Results grouped by audience; both groups are always present."""
+    groups: dict[str, list[Found]] = {ENGLISH: [], URDU_HINDI: []}
+    for video in videos:
+        groups[audience(video)].append(video)
+    return groups
+
+
+@dataclass(frozen=True, slots=True)
+class Gap:
+    """A shared word that few channels cover, with how fast its videos grow."""
+
+    word: str
+    videos: int
+    channels: int
+    median_momentum: float
+
+
+def gaps(videos: Sequence[Found], query: str, now: datetime, max_channels: int = 2) -> list[Gap]:
+    """Topics from these results that at most ``max_channels`` channels cover and whose videos
+    rise faster than the typical result. An estimate from this one search, not a market size."""
+    rel = momentum(videos, now)
+    found = []
+    for topic in topics(videos, query):
+        carrying = [v for v in videos if topic.word in _words(" ".join((v.title, *v.tags)))]
+        channels = {v.channel_id for v in carrying}
+        speeds = sorted(rel.get(v.video_id, 0.0) for v in carrying)
+        if len(channels) <= max_channels and speeds:
+            mid = len(speeds) // 2
+            median = speeds[mid] if len(speeds) % 2 else (speeds[mid - 1] + speeds[mid]) / 2
+            if median > 1.0:
+                found.append(Gap(topic.word, len(carrying), len(channels), round(median, 2)))
+    return sorted(found, key=lambda g: (-g.median_momentum, g.word))

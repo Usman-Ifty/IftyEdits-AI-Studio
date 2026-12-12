@@ -17,18 +17,18 @@ from tests.conftest import MakeMedia
 
 APP = Path(__file__).resolve().parents[2] / "app"
 SECTIONS = [
-    "Home",
-    "My Shorts",
-    "Upload",
-    "Schedule",
-    "Analytics",
-    "What to Clip",
-    "Settings",
-    "Dashboard",
+    "Today",
+    "Discover",
     "Import",
     "My Videos",
     "Clip Editor",
+    "My Shorts",
     "Processing Queue",
+    "Upload",
+    "Schedule",
+    "Analytics",
+    "Dashboard",
+    "Settings",
     "Guides & Help",
 ]
 WRAPPERS = {
