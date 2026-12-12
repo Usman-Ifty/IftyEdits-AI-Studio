@@ -46,6 +46,7 @@ navigation = st.navigation(
             st.Page("views/settings.py", title="Settings", icon=":material/settings:"),
             st.Page("views/getting_started.py", title="Guides & Help", icon=":material/help:"),
         ],
-    }
+    },
+    expanded=True,
 )
 navigation.run()
