@@ -618,6 +618,44 @@ def cmd_search(settings: Settings, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_eval_clips(settings: Settings, args: argparse.Namespace) -> int:
+    """Score the stored clip suggestions of real videos against spans you labelled by hand.
+
+    The labels file is JSON: ``[{"video": "<id or sha prefix>", "good_spans": [[12.0, 48.5]]}]``.
+    """
+    import json
+
+    from iftyedits.core import clip_eval
+
+    try:
+        entries = json.loads(Path(args.labels).read_text(encoding="utf-8"))
+        labelled = [
+            (str(e["video"]), clip_eval.Labelled(str(e["video"]), tuple(
+                (float(a), float(b)) for a, b in e["good_spans"])))
+            for e in entries
+        ]  # fmt: skip
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"error: cannot read the labels file: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    per_example = []
+    with closing(open_database(settings.db_path)) as conn:
+        clips = ClipRepository(conn)
+        for reference, label in labelled:
+            video = VideoRepository(conn).resolve_reference(reference)
+            analysis = clips.current(video.id)
+            if analysis is None:
+                print(f"error: video {reference} has no clip analysis yet", file=sys.stderr)
+                return EXIT_USAGE
+            per_example.append((label, clips.candidates(analysis.id)[: args.top]))
+    result = clip_eval.evaluate(per_example)
+    print(f"examples        {result.examples}")
+    print(f"hit rate        {result.hit_rate:.2f}  (top {args.top} clips cover a labelled span)")
+    print(f"clean starts    {result.clean_start_rate:.2f}")
+    print(f"clean ends      {result.clean_end_rate:.2f}")
+    print("These numbers describe only the examples you labelled.")
+    return EXIT_OK
+
+
 def cmd_worker(settings: Settings, args: argparse.Namespace) -> int:
     """Run the background worker until interrupted."""
     stop = threading.Event()
@@ -982,6 +1020,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--review", action="store_true", help="choose clips but do not render them")
     p.add_argument("--force", action="store_true", help="redo stages even if stored")
     p.set_defaults(func=cmd_produce)
+
+    p = sub.add_parser("eval-clips", help="score clip suggestions against hand-labelled spans")
+    p.add_argument("labels", help="JSON file of labelled spans")
+    p.add_argument("--top", type=int, default=3, help="how many top clips per video to judge")
+    p.set_defaults(func=cmd_eval_clips)
 
     p = sub.add_parser("worker", help="run the background job worker")
     p.add_argument("--once", action="store_true", help="exit when the queue is empty")

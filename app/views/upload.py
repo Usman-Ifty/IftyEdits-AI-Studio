@@ -26,7 +26,7 @@ from iftyedits.storage.db import open_database
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRepository
 from iftyedits.storage.thumbnails import thumbnail_path
-from iftyedits.ui import audio_panel, chrome, notify, theme, watch, youtube_panel
+from iftyedits.ui import audio_panel, chrome, notify, picture_panel, theme, watch, youtube_panel
 from iftyedits.ui.formatting import escape_markdown, human_size
 from iftyedits.ui.shorts import clock
 
@@ -462,6 +462,12 @@ with closing(open_database(settings.db_path)) as conn:
                 render.duration_s or 0.0 if render else 0.0,
                 bool(render.has_audio) if render else False,
                 f"up-audio-{pid}-{render.id if render else 0}",
+                binary=settings.ffmpeg_path,
+            )
+            picture_panel.show(
+                path,
+                render.duration_s or 0.0 if render else 0.0,
+                f"up-picture-{pid}-{render.id if render else 0}",
                 binary=settings.ffmpeg_path,
             )
         else:

@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
-from iftyedits.core.clip_models import ScoredCandidate
 from iftyedits.core.scoring import overlap_fraction
 
 OPENERS_THAT_CONTINUE = frozenset(
@@ -22,6 +22,17 @@ OPENERS_THAT_CONTINUE = frozenset(
 """A sentence starting with one of these usually continues an earlier thought."""
 HIT_OVERLAP = 0.6
 """A clip hits a labelled span when it covers this share of the shorter of the two."""
+
+
+class ClipLike(Protocol):
+    """Anything with a time span and its text: a scored or a stored clip suggestion."""
+
+    @property
+    def start_s(self) -> float: ...
+    @property
+    def end_s(self) -> float: ...
+    @property
+    def excerpt(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,14 +64,14 @@ def ends_unfinished(excerpt: str) -> bool:
     return not excerpt.rstrip().endswith((".", "?", "!", "…", '."', '?"', '!"'))
 
 
-def hit(clips: Sequence[ScoredCandidate], good: Sequence[tuple[float, float]]) -> bool:
+def hit(clips: Sequence[ClipLike], good: Sequence[tuple[float, float]]) -> bool:
     """Does any clip cover a labelled span well enough?"""
     return any(
         overlap_fraction((c.start_s, c.end_s), span) >= HIT_OVERLAP for c in clips for span in good
     )
 
 
-def evaluate(per_example: Sequence[tuple[Labelled, Sequence[ScoredCandidate]]]) -> EvalResult:
+def evaluate(per_example: Sequence[tuple[Labelled, Sequence[ClipLike]]]) -> EvalResult:
     """Score the top clips of each example. Empty input gives zeros, not an error."""
     hits = starts = ends = clips = 0
     for label, top in per_example:
