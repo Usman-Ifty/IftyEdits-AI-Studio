@@ -274,6 +274,9 @@ class YouTubeUploadService:
     def _queue_approved(self, record: UploadRecord, allow_duplicate: bool) -> int:
         upload_id = record.id
         self._require_ready(record.project_id)
+        locked = self._private_only_problem(record)
+        if locked:
+            raise UploadNotApprovedError(locked)
         wrong = self.channel_problem(
             str(record.details["channel_id"]), str(record.details["channel_title"])
         )
@@ -386,6 +389,7 @@ class YouTubeUploadService:
             raise
         self.repo.succeed(upload_id, video_id)
         approved = self._as_details(record)
+        self.repo.note_verification(upload_id, self._check_on_youtube(client, video_id, approved))
         if approved.publish_at:
             self.repo.note_schedule(
                 upload_id, self._read_schedule(client, video_id, approved.publish_at)
@@ -400,6 +404,19 @@ class YouTubeUploadService:
         if done is None:
             raise UploadNotApprovedError("The upload record disappeared.")
         return done
+
+    @staticmethod
+    def _check_on_youtube(
+        client: YouTubeClient, video_id: str, approved: yt.UploadDetails
+    ) -> yt.UploadCheck:
+        """Ask YouTube for its own record of the new video and compare it with the approval."""
+        try:
+            item = client.video_record(video_id)
+        except YouTubeError as exc:
+            return yt.UploadCheck(
+                False, False, "", "", "", (f"Could not read the video back from YouTube: {exc}",)
+            )
+        return yt.check_uploaded_video(item, approved)
 
     @staticmethod
     def _read_schedule(client: YouTubeClient, video_id: str, wanted: str) -> str:
@@ -485,6 +502,9 @@ class YouTubeUploadService:
     def _verify(self, record: UploadRecord) -> None:
         """Everything approved must still be true, including the destination channel."""
         self._require_ready_for_worker(record.project_id)
+        locked = self._private_only_problem(record)
+        if locked:
+            raise UploadNotApprovedError(f"Nothing was uploaded. {locked}")
         late = self._schedule_problem(record, sc.UPLOAD_LEAD)
         if late:
             raise UploadNotApprovedError(f"Nothing was uploaded. {late}")
@@ -504,6 +524,17 @@ class YouTubeUploadService:
                 "The connected YouTube channel is not the one you approved, so nothing was "
                 "uploaded."
             )
+
+    def _private_only_problem(self, record: UploadRecord) -> str:
+        """Why a non-private or scheduled upload is refused while private-only mode is on."""
+        if not self.settings.youtube_private_only:
+            return ""
+        if record.details.get("visibility") != "private" or record.details.get("publish_at"):
+            return (
+                "Private-only mode is on (IFTYEDITS_YOUTUBE_PRIVATE_ONLY): only Private "
+                "uploads without a publish time are allowed."
+            )
+        return ""
 
     def _require_ready_for_worker(self, project_id: int) -> None:
         try:

@@ -543,6 +543,7 @@ with closing(open_database(settings.db_path)) as conn:
                 key=f"up-again-{pid}-{render.id if render else 0}",
             )
 
+    qc_confirmed = youtube_panel.qc_checklist(f"up-qc-{pid}")
     choices = Choices(
         title=title,
         description=description,
@@ -553,6 +554,7 @@ with closing(open_database(settings.db_path)) as conn:
         visibility=visibility or "",
         upload_again=again,
         thumbnail=thumbnail,
+        qc_confirmed=qc_confirmed,
     )
     try:
         plan = service.plan(pid, choices, channel)
@@ -603,7 +605,7 @@ with closing(open_database(settings.db_path)) as conn:
         "Approve and upload",
         type="primary",
         icon=":material/cloud_upload:",
-        disabled=bool(plan.problems),
+        disabled=bool(plan.problems) or bool(rd.missing_qc(qc_confirmed)),
         key=f"up-approve-{pid}",
     ):
         try:

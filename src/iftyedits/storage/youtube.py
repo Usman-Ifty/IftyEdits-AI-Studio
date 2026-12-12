@@ -13,7 +13,7 @@ from iftyedits.storage.db import transaction, utc_now
 _COLUMNS = (
     "id, project_id, render_id, status, details, fingerprint, approved_at, started_at, "
     "finished_at, bytes_sent, youtube_video_id, error_kind, error, job_id, created_at, updated_at, "
-    "thumbnail_note, schedule_note"
+    "thumbnail_note, schedule_note, verification"
 )
 
 
@@ -39,6 +39,7 @@ class UploadRecord:
     updated_at: str
     thumbnail_note: str | None = None
     schedule_note: str | None = None
+    verification: dict[str, Any] | None = None
 
     @property
     def label(self) -> str:
@@ -73,6 +74,7 @@ def _record(row: sqlite3.Row) -> UploadRecord:
         updated_at=row["updated_at"],
         thumbnail_note=row["thumbnail_note"],
         schedule_note=row["schedule_note"],
+        verification=json.loads(row["verification"]) if row["verification"] else None,
     )
 
 
@@ -123,6 +125,15 @@ class YouTubeRepository:
             f"SELECT {_COLUMNS} FROM youtube_uploads WHERE project_id = ? "  # noqa: S608
             "ORDER BY id DESC LIMIT ?",
             (project_id, limit),
+        ).fetchall()
+        return [_record(r) for r in rows]
+
+    def recent_uploaded(self, limit: int = 30) -> list[UploadRecord]:
+        """The newest uploads that reached YouTube, across all Shorts."""
+        rows = self.conn.execute(
+            f"SELECT {_COLUMNS} FROM youtube_uploads "  # noqa: S608
+            "WHERE status = 'uploaded' ORDER BY id DESC LIMIT ?",
+            (limit,),
         ).fetchall()
         return [_record(r) for r in rows]
 
@@ -188,6 +199,13 @@ class YouTubeRepository:
         self.conn.execute(
             "UPDATE youtube_uploads SET schedule_note = ?, updated_at = ? WHERE id = ?",
             (note[:500], utc_now(), upload_id),
+        )
+
+    def note_verification(self, upload_id: int, check: yt.UploadCheck) -> None:
+        """Record what YouTube itself reported about the uploaded video."""
+        self.conn.execute(
+            "UPDATE youtube_uploads SET verification = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(check.to_dict()), utc_now(), upload_id),
         )
 
     def waiting(self) -> int:

@@ -15,6 +15,7 @@ from streamlit.testing.v1.element_tree import Button
 
 from iftyedits.adapters.youtube import TokenStore
 from iftyedits.config import Settings
+from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
 from iftyedits.core import youtube as yt
 from iftyedits.services.publishing import PublishingService
@@ -86,6 +87,13 @@ def _answer(app: AppTest) -> None:
     next(r for r in app.radio if r.label == "Is this video made for kids?").set_value(
         "not_for_kids"
     ).run()
+    _tick_quality_checks(app)
+
+
+def _tick_quality_checks(app: AppTest) -> None:
+    for label in rd.QC_CHECKS.values():
+        next(c for c in app.checkbox if c.label == label).check()
+    app.run()
 
 
 def test_empty_state_without_exports(app_env: None) -> None:
@@ -108,7 +116,8 @@ def test_only_what_youtube_asks_and_the_audience_is_left_to_the_owner(
     assert not app.exception
     assert next(r for r in app.radio if r.label.startswith("Is this video")).value is None
     assert next(r for r in app.radio if r.label == "Visibility").value == "private"
-    assert not app.checkbox
+    assert [c.label for c in app.checkbox] == list(rd.QC_CHECKS.values())
+    assert not any(c.value for c in app.checkbox)  # nothing is ticked for the owner
     assert not any(b.label == "May you use this video?" for b in app.selectbox)
     assert any(m.value == CONFIRMATION for m in app.markdown)
     assert any("Permission unknown" in c.value for c in app.caption)
@@ -340,3 +349,20 @@ def test_tiktok_names_the_account_to_post_to(seeded: int, monkeypatch: pytest.Mo
     monkeypatch.setenv("IFTYEDITS_TIKTOK_HANDLE", "@some.name")
     app = _tiktok(_page("upload.py").run())
     assert any("https://www.tiktok.com/@some.name" in m.value for m in app.markdown)
+
+
+def test_approve_stays_off_until_every_quality_check_is_ticked(
+    seeded: int, signed_in: Google, settings: Settings, named_source: None
+) -> None:
+    app = _page("upload.py").run()
+    next(r for r in app.radio if r.label == "Is this video made for kids?").set_value(
+        "not_for_kids"
+    ).run()
+    assert _approve(app).disabled  # type: ignore[attr-defined]
+    labels = list(rd.QC_CHECKS.values())
+    for label in labels[:-1]:
+        next(c for c in app.checkbox if c.label == label).check()
+    app.run()
+    assert _approve(app).disabled  # type: ignore[attr-defined]
+    next(c for c in app.checkbox if c.label == labels[-1]).check().run()
+    assert not _approve(app).disabled  # type: ignore[attr-defined]

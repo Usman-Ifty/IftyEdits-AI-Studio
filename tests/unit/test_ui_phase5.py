@@ -33,7 +33,13 @@ SECTIONS = [
 ]
 WRAPPERS = {
     "my_videos.py": {"library.py", "transcripts.py", "join.py"},
-    "analytics.py": {"analytics_reach.py", "analytics_timing.py", "analytics_videos.py"},
+    "analytics.py": {
+        "analytics_doctor.py",
+        "analytics_experiment.py",
+        "analytics_reach.py",
+        "analytics_timing.py",
+        "analytics_videos.py",
+    },
     "clip_editor.py": {"clips.py", "editor.py", "publish.py"},
 }
 

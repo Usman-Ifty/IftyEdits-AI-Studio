@@ -88,6 +88,7 @@ def answers(quick: QuickUploadService, project_id: int, **over: object) -> Choic
         tags=draft.tags,
         audience="not_for_kids",
         visibility="private",
+        qc_confirmed=tuple(rd.QC_CHECKS),
     )
     return replace(base, **over)  # type: ignore[arg-type]
 
@@ -444,3 +445,14 @@ def test_saved_text_is_offered_instead_of_a_draft(
     quick.publishing.edit_metadata(exported.id, selected_title="Saved title")
     assert quick.defaults(exported.id).title == "Saved title"
     assert quick.defaults(exported.id).description  # filled from the draft
+
+
+def test_approval_is_refused_until_every_quality_check_is_ticked(
+    quick: QuickUploadService, exported: ShortProject, named: None, google: Google
+) -> None:
+    for ticked in ((), tuple(rd.QC_CHECKS)[:-1]):
+        choices = answers(quick, exported.id, qc_confirmed=ticked)
+        plan = quick.plan(exported.id, choices, CHANNEL)
+        with pytest.raises(PublishError, match="Tick every quality check"):
+            quick.submit(exported.id, choices, CHANNEL, plan.fingerprint)
+    assert quick.youtube.records(exported.id) == []

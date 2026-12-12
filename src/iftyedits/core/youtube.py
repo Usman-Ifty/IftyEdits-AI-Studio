@@ -162,6 +162,84 @@ def wrong_channel(expected: str, channel_id: str, channel_title: str) -> str:
     )
 
 
+BAD_UPLOAD_STATES = ("failed", "rejected", "deleted")
+"""``status.uploadStatus`` values that mean the video will not appear on the channel."""
+
+
+@dataclass(frozen=True, slots=True)
+class UploadCheck:
+    """What YouTube itself reports about a video the studio just uploaded."""
+
+    found: bool
+    ok: bool
+    visibility: str
+    upload_status: str
+    processing_status: str
+    problems: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        """Plain dict for storage."""
+        data = asdict(self)
+        data["problems"] = list(self.problems)
+        return data
+
+    @property
+    def summary(self) -> str:
+        """One plain sentence for the owner."""
+        if not self.found:
+            return "YouTube did not return this video, so its state is unknown."
+        state = f"YouTube reports it as {self.visibility or 'unknown'}"
+        if self.upload_status:
+            state += f", upload {self.upload_status}"
+        if self.processing_status:
+            state += f", processing {self.processing_status}"
+        return f"{state}."
+
+
+def check_uploaded_video(item: dict[str, object] | None, approved: UploadDetails) -> UploadCheck:
+    """Compare YouTube's own record of a video with what the owner approved.
+
+    ``item`` is one ``videos.list`` entry (``snippet``, ``status``, ``processingDetails``), or
+    ``None`` when YouTube returned nothing. A mismatch is reported, never corrected.
+    """
+    if not item:
+        return UploadCheck(
+            False, False, "", "", "", ("YouTube returned no record for this video.",)
+        )
+    snippet = item.get("snippet")
+    status = item.get("status")
+    processing = item.get("processingDetails")
+    snippet = snippet if isinstance(snippet, dict) else {}
+    status = status if isinstance(status, dict) else {}
+    processing = processing if isinstance(processing, dict) else {}
+    visibility = str(status.get("privacyStatus", ""))
+    upload_status = str(status.get("uploadStatus", ""))
+    processing_status = str(processing.get("processingStatus", ""))
+    problems: list[str] = []
+    if visibility != approved.visibility:
+        problems.append(
+            f"You approved {approved.visibility}, but YouTube reports "
+            f"{visibility or 'no visibility'}."
+        )
+    channel = str(snippet.get("channelId", ""))
+    if approved.channel_id and channel and channel != approved.channel_id:
+        problems.append(
+            f"The video is on channel {channel}, not the approved {approved.channel_id}."
+        )
+    if upload_status in BAD_UPLOAD_STATES:
+        reason = str(status.get("rejectionReason") or status.get("failureReason") or "")
+        problems.append(
+            f"YouTube marks the upload as {upload_status}" + (f" ({reason})." if reason else ".")
+        )
+    if processing_status in ("failed", "terminated"):
+        problems.append(f"YouTube processing {processing_status}.")
+    if "madeForKids" in status and bool(status["madeForKids"]) != approved.made_for_kids:
+        problems.append("YouTube's made-for-kids setting differs from the approved answer.")
+    return UploadCheck(
+        True, not problems, visibility, upload_status, processing_status, tuple(problems)
+    )
+
+
 def category_id_for(name: str) -> str:
     """The id of a category written as words ("gaming"), else an empty string."""
     wanted = name.strip().casefold()

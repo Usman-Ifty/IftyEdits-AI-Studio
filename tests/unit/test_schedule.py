@@ -12,6 +12,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from iftyedits.config import Settings
+from iftyedits.core import readiness as rd
 from iftyedits.core import schedule as sc
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import PublishError, UploadNotApprovedError
@@ -199,6 +200,9 @@ def test_the_schedule_page_approves_only_ticked_shorts_with_every_answer(
     approve = next(b for b in app.button if b.label.startswith("Approve and schedule"))
     assert approve.disabled and "0" in approve.label
     next(c for c in app.checkbox if c.label.startswith("I watched")).check().run()
+    for label in rd.QC_CHECKS.values():
+        next(c for c in app.checkbox if c.label == label).check()
+    app.run()
     approve = next(b for b in app.button if b.label.startswith("Approve and schedule"))
     assert approve.disabled  # the audience is never chosen for the owner
     next(r for r in app.radio if r.label == "Is this video made for kids?").set_value(

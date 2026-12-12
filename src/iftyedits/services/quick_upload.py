@@ -63,6 +63,8 @@ class Choices:
     """Name of the thumbnail to set after the upload, or empty for none."""
     publish_at: str = ""
     """UTC stamp at which YouTube makes the private upload public, or empty."""
+    qc_confirmed: tuple[str, ...] = ()
+    """Keys of ``readiness.QC_CHECKS`` the owner ticked on screen."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +229,11 @@ class QuickUploadService:
         plan = self.plan(project_id, choices, channel)
         if plan.problems:
             raise PublishError("Not ready: " + " ".join(plan.problems))
+        unticked = rd.missing_qc(choices.qc_confirmed)
+        if unticked:
+            raise PublishError(
+                "Tick every quality check before approving. Still open: " + "; ".join(unticked)
+            )
         if plan.details is None or plan.fingerprint != shown:
             raise UploadNotApprovedError(
                 "Something changed while you were approving. Check the details below and press "

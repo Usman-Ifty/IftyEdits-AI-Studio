@@ -135,6 +135,8 @@ class Settings(BaseSettings):
     """Where the sign-in token is kept; default ``~/.config/iftyedits/youtube_token.json``."""
     youtube_channel_id: str = Field(default="", pattern=r"^(UC[A-Za-z0-9_-]{22})?$")
     """The only channel uploads may go to (empty = whichever channel is signed in)."""
+    youtube_private_only: bool = False
+    """Refuse every upload that is not Private or that carries a publish time (test safety)."""
     tiktok_handle: str = Field(default="", pattern=r"^(@[A-Za-z0-9_.]{2,24})?$")
     """Your TikTok name, such as ``@name``; shown on the Upload page so you post to it."""
     youtube_chunk_mb: int = Field(default=8, ge=1, le=64)
