@@ -27,23 +27,23 @@ def test_rows_say_silent_for_unmeasured_levels() -> None:
 
 
 def _script(path: str) -> None:  # runs inside AppTest
-    from pathlib import Path as P
-
     from iftyedits.core import audio_review as arv
     from iftyedits.ui import audio_panel as panel
 
-    def fake(*_a: object, **_k: object) -> arv.AudioReview:
-        return arv.AudioReview(True, -40.0, -3.0, 6.0, 1.5, 10.0, ("Very quiet: test.",))
+    saved: list[arv.AudioReview] = []
 
-    panel.show(P(path), 10.0, True, "k", measure=fake)
+    def run() -> str:
+        saved.append(arv.AudioReview(True, -40.0, -3.0, 6.0, 1.5, 10.0, ("Very quiet: test.",)))
+        return ""
+
+    panel.show("k", load=lambda: saved[-1] if saved else None, run=run)
 
 
 def test_button_measures_and_shows_problems(tmp_path: Path) -> None:
-    clip = tmp_path / "c.mp4"
-    clip.write_bytes(b"x")
-    app = AppTest.from_function(_script, args=(str(clip),), default_timeout=30).run()
+    app = AppTest.from_function(_script, args=("x",), default_timeout=30).run()
     assert not app.exception
     assert not app.table  # nothing measured until asked
+    assert any("not been checked" in c.value for c in app.caption)
     app.button[0].click().run()
     assert any("Very quiet" in w.value for w in app.warning)
     assert app.table

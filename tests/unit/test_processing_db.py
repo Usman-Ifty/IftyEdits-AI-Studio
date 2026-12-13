@@ -69,7 +69,7 @@ def test_v2_to_v3_preserves_jobs_and_videos(tmp_path: Path) -> None:
     _seed_v2(conn)
     before = conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
 
-    assert db.migrate(conn) == 19  # through v3 to the latest schema (v19 adds the event log)
+    assert db.migrate(conn) == 20  # latest schema: v19 event log, v20 quality reviews
     after = conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
     assert [tuple(r)[:14] for r in after] == [tuple(r) for r in before]
     assert all(r["cancel_requested_at"] is None for r in after)

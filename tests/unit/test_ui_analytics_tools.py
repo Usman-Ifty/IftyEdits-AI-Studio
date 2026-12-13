@@ -114,6 +114,63 @@ def test_settings_page_saves_a_valid_change_to_env_and_refuses_an_invalid_one(
     assert "=900" not in (home / ".env").read_text(encoding="utf-8")
 
 
+def _ready_item(seeded: int) -> int:  # noqa: F811
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from iftyedits.config import Settings
+    from iftyedits.core import daily as dq
+    from iftyedits.storage.daily import DailyRepository
+    from iftyedits.storage.db import open_database
+    from iftyedits.storage.shorts import ShortRepository
+
+    with closing(open_database(Settings.from_env().db_path)) as conn:
+        project = ShortRepository(conn).get_project(seeded)
+        assert project is not None
+        repo = DailyRepository(conn)
+        item = repo.add(
+            datetime.now(UTC).date().isoformat(),
+            project.video_id,
+            "k2",
+            "Finished Short",
+            80.0,
+            "why",
+            project.id,
+        )
+        assert item is not None
+        row = conn.execute("SELECT id FROM short_renders ORDER BY id LIMIT 1").fetchone()
+        assert row is not None
+        repo.attach_render(item.id, int(row["id"]))
+        repo.update(item.id, dq.READY, 0)
+        return item.id
+
+
+def test_daily_page_blocks_approval_until_quality_checks_are_saved(
+    seeded: int,  # noqa: F811
+) -> None:
+    from contextlib import closing
+
+    from iftyedits.config import Settings
+    from iftyedits.storage.daily import DailyRepository, QualityRepository
+    from iftyedits.storage.db import open_database
+
+    item_id = _ready_item(seeded)
+    app = _page("daily.py").run()
+    assert not app.exception
+    assert next(b for b in app.button if b.label == "Approve").disabled
+    assert any(b.label == "Run quality checks" for b in app.button)
+    assert any("Still to check before approval" in c.value for c in app.caption)
+    with closing(open_database(Settings.from_env().db_path)) as conn:
+        item = DailyRepository(conn).get(item_id)
+        assert item is not None and item.render_id is not None
+        quality = QualityRepository(conn)
+        quality.save(item.render_id, "audio", True, {})
+        quality.save(item.render_id, "picture", True, {})
+    app = _page("daily.py").run()
+    assert not next(b for b in app.button if b.label == "Approve").disabled
+    assert any("Audio and picture checks are saved" in c.value for c in app.caption)
+
+
 def test_daily_page_keeps_worker_problems_visible_without_a_toast(
     seeded: int,  # noqa: F811
 ) -> None:
@@ -133,3 +190,25 @@ def test_daily_page_keeps_worker_problems_visible_without_a_toast(
         "Last problem: 2026-12-14T09:00:00 The renderer crashed" in c.value for c in app.caption
     )
     assert any("Recent problems" in e.label for e in app.expander)
+
+
+def test_settings_page_saves_the_timezone_and_refuses_an_unknown_one(
+    app_env: None,  # noqa: F811
+) -> None:
+    import os
+
+    home = Path(os.environ["IFTYEDITS_HOME"])
+    app = _page("settings.py").run()
+    field = next(t for t in app.text_input if t.label.startswith("Time zone"))
+    field.set_value("Nowhere/Land")
+    next(b for b in app.button if b.label == "Save settings").click().run()
+    assert any("Not saved" in t.value for t in app.toast)
+    assert (
+        "Nowhere" not in (home / ".env").read_text(encoding="utf-8")
+        if (home / ".env").exists()
+        else True
+    )
+    field = next(t for t in app.text_input if t.label.startswith("Time zone"))
+    field.set_value("Asia/Karachi")
+    next(b for b in app.button if b.label == "Save settings").click().run()
+    assert "IFTYEDITS_TIMEZONE=Asia/Karachi" in (home / ".env").read_text(encoding="utf-8")

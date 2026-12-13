@@ -23,6 +23,7 @@ from iftyedits.adapters.youtube import (
     load_client_config,
 )
 from iftyedits.config import Settings, project_home
+from iftyedits.core import clock
 from iftyedits.core import readiness as rd
 from iftyedits.core import schedule as sc
 from iftyedits.core import youtube as yt
@@ -222,8 +223,8 @@ class YouTubeUploadService:
         return self._now()
 
     def uploads_today(self) -> int:
-        """Uploads started since 00:00 UTC."""
-        start = self._now().replace(hour=0, minute=0, second=0, microsecond=0)
+        """Uploads started since local midnight (``IFTYEDITS_TIMEZONE``)."""
+        start = clock.day_start_utc(self._now(), self.settings.timezone)
         return self.repo.started_since(start.isoformat())
 
     def already_uploaded(self, project_id: int, file_sha256: str) -> bool:

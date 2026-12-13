@@ -9,10 +9,12 @@ from pathlib import Path
 import streamlit as st
 
 from iftyedits.config import Settings
+from iftyedits.core import clock
 from iftyedits.core import daily as dq
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.pipeline.jobs import JobQueue
 from iftyedits.services.daily_queue import DailyConfig, DailyQueueService
+from iftyedits.services.quality_review import QualityReviewService
 from iftyedits.services.shorts import build_short_service
 from iftyedits.storage.daily import EventRepository
 from iftyedits.storage.db import open_database
@@ -32,11 +34,12 @@ st.markdown(
 )
 
 with closing(open_database(settings.db_path)) as conn:
-    service = DailyQueueService(conn)
+    service = DailyQueueService(conn, tz=settings.timezone)
     config = service.config()
-    today = service.repo.on_date(datetime.now(UTC).date().isoformat())
+    today = service.repo.on_date(dq.local_today(datetime.now(UTC), settings.timezone).isoformat())
     health = service.health()
     events = EventRepository(conn).recent(8, "daily-queue")
+    missing = {i.id: service.quality_missing(i) for i in today if i.status == dq.READY}
     recent = service.repo.recent(30)
     workers = JobQueue(conn).live_workers()
     boosts = service.boosts()
@@ -49,6 +52,10 @@ with closing(open_database(settings.db_path)) as conn:
 
 for line in show.health_lines(health, workers):
     st.caption(line)
+if zone_problem := clock.timezone_problem(settings.timezone):
+    st.warning(zone_problem)
+else:
+    st.caption(f"Your day starts at midnight in {settings.timezone} (change it in Settings).")
 if events:
     with st.expander(f"Recent problems ({len(events)})", expanded=bool(health["last_error"])):
         for e in events:
@@ -80,7 +87,12 @@ if st.button(
 ):
     try:
         with st.spinner("Choosing clips..."), closing(open_database(settings.db_path)) as conn:
-            report = DailyQueueService(conn, build_short_service(settings, conn)).tick()
+            report = DailyQueueService(
+                conn,
+                build_short_service(settings, conn),
+                tz=settings.timezone,
+                reviewer=QualityReviewService(conn, settings),
+            ).tick()
         if report.proposed:
             st.success(f"Proposed {len(report.proposed)} Short(s).")
         for note in report.notes:
@@ -120,11 +132,27 @@ for item in today:
             mid.video(str(path))
         if item.error:
             st.error(item.error)
+        if item.status == dq.READY:
+            gaps = missing.get(item.id, [])
+            st.caption(show.quality_note(gaps))
+            if gaps and st.button("Run quality checks", key=f"d-q-{item.id}"):
+                with closing(open_database(settings.db_path)) as conn:
+                    problems = DailyQueueService(
+                        conn, tz=settings.timezone, reviewer=QualityReviewService(conn, settings)
+                    ).run_quality(item.id)
+                for problem in problems:
+                    notify.error(problem)
+                if not problems:
+                    st.rerun()
         ok, bad, again = st.columns(3)
         try:
-            if ok.button("Approve", key=f"d-ok-{item.id}", disabled=item.status != dq.READY):
+            if ok.button(
+                "Approve",
+                key=f"d-ok-{item.id}",
+                disabled=item.status != dq.READY or bool(missing.get(item.id)),
+            ):
                 with closing(open_database(settings.db_path)) as conn:
-                    DailyQueueService(conn).approve(item.id)
+                    DailyQueueService(conn, tz=settings.timezone).approve(item.id)
                 st.rerun()
             if bad.button(
                 "Reject", key=f"d-no-{item.id}", disabled=item.status in (dq.APPROVED, dq.REJECTED)
@@ -134,7 +162,9 @@ for item in today:
                 st.rerun()
             if again.button("Retry", key=f"d-re-{item.id}", disabled=item.status != dq.FAILED):
                 with closing(open_database(settings.db_path)) as conn:
-                    DailyQueueService(conn, build_short_service(settings, conn)).retry(item.id)
+                    DailyQueueService(
+                        conn, build_short_service(settings, conn), tz=settings.timezone
+                    ).retry(item.id)
                 st.rerun()
         except IftyEditsError as exc:
             notify.error(exc)

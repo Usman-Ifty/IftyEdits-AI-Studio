@@ -91,6 +91,18 @@ def service(db_conn: sqlite3.Connection) -> DailyQueueService:
     return svc
 
 
+def save_checks(service: DailyQueueService, render_id: int | None) -> None:
+    assert render_id is not None
+    service.quality.save(render_id, "audio", True, {})
+    service.quality.save(render_id, "picture", True, {})
+
+
+def render_of(service: DailyQueueService, item_id: int) -> int:
+    item = service.repo.get(item_id)
+    assert item is not None and item.render_id is not None
+    return item.render_id
+
+
 def clear(conn: sqlite3.Connection, video: Video, rights: rt.Rights = CLEARED) -> None:
     PublishRepository(conn).save_rights(video.id, rights)
 
@@ -171,6 +183,9 @@ def test_render_success_makes_the_item_ready_and_approval_rechecks_rights(
     with pytest.raises(IftyEditsError, match="Cannot approve"):
         service.approve(item_id)
     clear(db_conn, analysed)
+    with pytest.raises(IftyEditsError, match="audio and picture checks"):
+        service.approve(item_id)  # rights are fine again, the quality checks are still missing
+    save_checks(service, item.render_id)
     assert service.approve(item_id).status == dq.APPROVED
 
 
@@ -180,14 +195,14 @@ def test_failed_render_retries_then_reports(
     clear(db_conn, analysed)
     item_id = service.tick(NOW).proposed[0]
     for expected in (1, 2):
-        render_id = service.repo.get(item_id).render_id  # type: ignore[union-attr]
+        render_id = render_of(service, item_id)
         db_conn.execute(
             "UPDATE short_renders SET status='failed', error='boom' WHERE id=?", (render_id,)
         )
         service.tick(NOW)
         item = service.repo.get(item_id)
         assert item is not None and item.status == dq.PROPOSED and item.attempts == expected
-    render_id = service.repo.get(item_id).render_id  # type: ignore[union-attr]
+    render_id = render_of(service, item_id)
     db_conn.execute(
         "UPDATE short_renders SET status='failed', error='boom' WHERE id=?", (render_id,)
     )
@@ -252,10 +267,17 @@ def test_performance_boost_needs_enough_real_results_and_is_capped() -> None:
     assert dq.performance_boost([("a", 0.0)] * 5) == {}
 
 
-def render_of(service: DailyQueueService, item_id: int) -> int:
+# ----------------------------------------------------------- critical fixes (audit B1-B4, P2)
+
+
+def _ready(service: DailyQueueService, conn: sqlite3.Connection, video: Video) -> tuple[int, int]:
+    clear(conn, video)
+    item_id = service.tick(NOW).proposed[0]
     item = service.repo.get(item_id)
     assert item is not None and item.render_id is not None
-    return item.render_id
+    conn.execute("UPDATE short_renders SET status = 'succeeded' WHERE id = ?", (item.render_id,))
+    service.tick(NOW)
+    return item_id, item.render_id
 
 
 def test_cancelled_render_is_not_left_preparing_and_can_be_retried(
@@ -324,6 +346,121 @@ def test_expired_permission_is_not_proposed_and_blocks_approval(
     assert any(
         "expired" in n or "skipped" in n.lower() for n in [*report.notes, report.skipped[0][1]]
     )
+
+
+def test_approval_needs_saved_audio_and_picture_checks(
+    service: DailyQueueService, db_conn: sqlite3.Connection, analysed: Video
+) -> None:
+    item_id, render_id = _ready(service, db_conn, analysed)
+    item = service.repo.get(item_id)
+    assert item is not None and service.quality_missing(item) == ["audio", "picture"]
+    with pytest.raises(IftyEditsError, match="missing: audio, picture"):
+        service.approve(item_id)
+    service.quality.save(render_id, "audio", True, {})
+    with pytest.raises(IftyEditsError, match="missing: picture"):
+        service.approve(item_id)
+    service.quality.save(render_id, "picture", False, {"note": "soft"})  # measured, saved
+    assert service.approve(item_id).status == dq.APPROVED
+
+
+def test_ready_items_are_reviewed_automatically_and_results_are_saved(
+    db_conn: sqlite3.Connection,
+    settings: Settings,
+    analysed: Video,
+) -> None:
+    from iftyedits.services.quality_review import QualityReviewService
+
+    class _Review:
+        ok = True
+
+        def to_dict(self) -> dict[str, object]:
+            return {"ok": True}
+
+    out = settings.exports_dir / "x.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"x")
+    reviewer = QualityReviewService(
+        db_conn,
+        settings,
+        audio=lambda *a, **k: _Review(),  # type: ignore[arg-type]
+        picture=lambda *a, **k: _Review(),  # type: ignore[arg-type]
+    )
+    svc = DailyQueueService(db_conn, FakeShorts(db_conn), reviewer=reviewer)  # type: ignore[arg-type]
+    svc.save_config(DailyConfig(True, 1, 0.0))
+    clear(db_conn, analysed)
+    item_id = svc.tick(NOW).proposed[0]
+    render_id = render_of(svc, item_id)
+    db_conn.execute(
+        "UPDATE short_renders SET status='succeeded', output_path=? WHERE id=?",
+        (str(out), render_id),
+    )
+    report = svc.tick(NOW)
+    assert item_id in report.reviewed and not report.errors
+    assert svc.quality.missing(render_id) == []
+    assert svc.approve(item_id).status == dq.APPROVED
+
+
+def test_a_check_that_cannot_run_is_reported_and_saves_nothing(
+    db_conn: sqlite3.Connection,
+    settings: Settings,
+    analysed: Video,
+) -> None:
+    from iftyedits.core.errors import ExternalToolError
+    from iftyedits.services.quality_review import QualityReviewService
+
+    def broken(*args: object, **kwargs: object) -> object:
+        raise ExternalToolError("ffmpeg is missing")
+
+    out = settings.exports_dir / "y.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(b"x")
+    reviewer = QualityReviewService(db_conn, settings, audio=broken, picture=broken)  # type: ignore[arg-type]
+    svc = DailyQueueService(db_conn, FakeShorts(db_conn), reviewer=reviewer)  # type: ignore[arg-type]
+    svc.save_config(DailyConfig(True, 1, 0.0))
+    clear(db_conn, analysed)
+    item_id = svc.tick(NOW).proposed[0]
+    render_id = render_of(svc, item_id)
+    db_conn.execute(
+        "UPDATE short_renders SET status='succeeded', output_path=? WHERE id=?",
+        (str(out), render_id),
+    )
+    report = svc.tick(NOW)
+    assert any("ffmpeg is missing" in e for e in report.errors)
+    assert svc.quality.missing(render_id) == ["audio", "picture"]
+    assert "ffmpeg is missing" in svc.health()["last_error"]  # shown on the page, not only a toast
+    assert any("ffmpeg" in e.message for e in svc.events.recent())
+
+
+def test_quality_review_refuses_unfinished_and_outside_files(
+    db_conn: sqlite3.Connection,
+    settings: Settings,
+    analysed: Video,
+) -> None:
+    from iftyedits.services.quality_review import QualityReviewService
+
+    svc = DailyQueueService(db_conn, FakeShorts(db_conn))  # type: ignore[arg-type]
+    clear(db_conn, analysed)
+    svc.save_config(DailyConfig(True, 1, 0.0))
+    item_id = svc.tick(NOW).proposed[0]
+    render = ShortRepository(db_conn).get_render(svc.repo.get(item_id).render_id)  # type: ignore[union-attr,arg-type]
+    assert render is not None
+    reviewer = QualityReviewService(db_conn, settings)
+    assert "not finished" in reviewer.run(render)[0]
+
+
+def test_local_today_follows_the_configured_timezone() -> None:
+    moment = datetime(2026, 12, 14, 22, 30, tzinfo=UTC)  # already the 15th in Karachi (UTC+5)
+    assert dq.local_today(moment, "UTC") == date(2026, 12, 14)
+    assert dq.local_today(moment, "Asia/Karachi") == date(2026, 12, 15)
+    assert dq.local_today(moment, "Not/AZone") == date(2026, 12, 14)  # bad name: UTC, no crash
+
+
+def test_the_queue_day_uses_the_timezone(db_conn: sqlite3.Connection, analysed: Video) -> None:
+    svc = DailyQueueService(db_conn, FakeShorts(db_conn), tz="Asia/Karachi")  # type: ignore[arg-type]
+    svc.save_config(DailyConfig(True, 1, 0.0))
+    clear(db_conn, analysed)
+    item_id = svc.tick(datetime(2026, 12, 14, 22, 30, tzinfo=UTC)).proposed[0]
+    assert svc.repo.get(item_id).plan_date == "2026-12-15"  # type: ignore[union-attr]
 
 
 def test_plan_now_explains_why_nothing_was_proposed(
@@ -458,6 +595,26 @@ def test_every_render_state_ends_in_a_sensible_queue_state(
     item = service.repo.get(item_id)
     assert item is not None and item.status == expect_status
     assert expect_error in item.error
+
+
+def test_quality_results_survive_closing_and_reopening_the_database(
+    service: DailyQueueService, db_conn: sqlite3.Connection, analysed: Video, settings: Settings
+) -> None:
+    from iftyedits.storage.db import open_database
+
+    item_id, render_id = _ready(service, db_conn, analysed)
+    service.quality.save(render_id, "audio", True, {"loudness": -14})
+    service.quality.save(render_id, "picture", False, {"note": "soft"})
+    db_conn.commit()
+    reopened = open_database(settings.db_path)
+    try:
+        fresh = DailyQueueService(reopened)
+        assert fresh.quality.missing(render_id) == []
+        saved = fresh.quality.get(render_id, "picture")
+        assert saved is not None and saved["ok"] is False and saved["reviewed_at"]
+        assert fresh.approve(item_id).status == dq.APPROVED
+    finally:
+        reopened.close()
 
 
 def test_launchd_agent_can_find_homebrew_tools(tmp_path) -> None:  # type: ignore[no-untyped-def]

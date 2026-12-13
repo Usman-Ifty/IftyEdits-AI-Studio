@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from iftyedits.core import clock
 from iftyedits.core import metadata as md
 from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
@@ -34,6 +35,7 @@ from iftyedits.services.youtube_upload import (
     sha256_file,
     thumbnail_fields,
 )
+from iftyedits.storage.daily import QualityRepository
 
 CONFIRMATION = (
     "By pressing Approve and upload you confirm that you watched this video, checked its words, "
@@ -127,7 +129,9 @@ class QuickUploadService:
         """The saved rights record and what in it stops an upload."""
         rights = self.publishing.rights(video_id)
         problems = rt.validate_rights(rights)
-        if expired := rt.expiry_problem(rights):
+        if expired := rt.expiry_problem(
+            rights, clock.local_today(self.youtube.now(), self.youtube.settings.timezone)
+        ):
             problems.append(f"{expired} {RIGHTS_PAGE}")
         if rights.status == rt.RESTRICTED:
             problems.append(f"The source is marked restricted or not cleared {RIGHTS_PAGE}.")
@@ -163,6 +167,11 @@ class QuickUploadService:
         problems: list[str] = []
         if not current:
             problems.append("The clip changed after the last export. Export it again.")
+        if (unchecked := QualityRepository(self.publishing.conn).missing(render.id)) and file_ok:
+            problems.append(
+                "Run the audio and picture checks on this export first "
+                f"(not done yet: {', '.join(unchecked)})."
+            )
         if channel is None:
             problems.append("The destination YouTube channel is not known yet.")
         elif wrong := self.youtube.channel_problem(*channel):

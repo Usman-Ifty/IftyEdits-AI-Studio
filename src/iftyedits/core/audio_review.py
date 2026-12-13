@@ -50,6 +50,26 @@ class AudioReview:
         data["problems"] = list(self.problems)
         return data
 
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> AudioReview | None:
+        """Rebuild a stored review. None if the stored text is damaged."""
+        try:
+            return cls(
+                bool(data["has_audio"]),
+                _opt(data["mean_db"]),
+                _opt(data["peak_db"]),
+                float(str(data["silence_s"])),
+                float(str(data["leading_silence_s"])),
+                float(str(data["duration_s"])),
+                tuple(str(p) for p in data["problems"]),  # type: ignore[attr-defined]
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
+
+def _opt(value: object) -> float | None:
+    return None if value is None else float(str(value))
+
 
 def _level(pattern: re.Pattern[str], text: str) -> float | None:
     found = pattern.search(text)

@@ -458,3 +458,80 @@ def test_approval_is_refused_until_every_quality_check_is_ticked(
         with pytest.raises(PublishError, match="Tick every quality check"):
             quick.submit(exported.id, choices, CHANNEL, plan.fingerprint)
     assert quick.youtube.records(exported.id) == []
+
+
+# ------------------------------------------------ quality checks and the day boundary
+
+
+def test_upload_is_refused_until_both_saved_checks_exist_and_survive_a_restart(
+    quick: QuickUploadService,
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    video: Video,
+    project: ShortProject,
+    google: Google,
+) -> None:
+    from iftyedits.services.quality_review import QualityReviewService
+    from iftyedits.storage.db import open_database
+
+    render_id = export(settings, db_conn, video, project, checked=False)
+    quick.publishing.save_rights(project.video_id, NAMED, confirmed=True)
+    choices = answers(quick, project.id)
+    plan = quick.plan(project.id, choices, CHANNEL)
+    assert "audio, picture" in " ".join(plan.problems)
+    with pytest.raises(PublishError):
+        quick.submit(project.id, choices, CHANNEL, plan.fingerprint)
+    reviews = QualityReviewService(db_conn, settings)
+    reviews.repo.save(render_id, "audio", True, {})
+    assert "not done yet: picture" in " ".join(quick.plan(project.id, choices, CHANNEL).problems)
+    reviews.repo.save(render_id, "picture", False, {"problems": ["soft"]})  # measured, still saved
+    assert not any("checks" in p for p in quick.plan(project.id, choices, CHANNEL).problems)
+    reopened = open_database(settings.db_path)  # a restart: new connection, same file
+    try:
+        assert QualityReviewService(reopened, settings).missing(render_id) == []
+    finally:
+        reopened.close()
+    assert upload_jobs(db_conn) == 0 and google.requests == []
+
+
+def test_a_new_export_needs_its_own_checks(
+    quick: QuickUploadService,
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    video: Video,
+    project: ShortProject,
+) -> None:
+    export(settings, db_conn, video, project)  # checked
+    quick.publishing.save_rights(project.video_id, NAMED, confirmed=True)
+    assert not any(
+        "checks" in p for p in quick.plan(project.id, answers(quick, project.id), CHANNEL).problems
+    )
+    export(settings, db_conn, video, project, checked=False)  # a newer export
+    assert any(
+        "checks" in p for p in quick.plan(project.id, answers(quick, project.id), CHANNEL).problems
+    )
+
+
+def test_rights_expiry_uses_the_owners_local_day(
+    quick: QuickUploadService,
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    video: Video,
+    project: ShortProject,
+) -> None:
+    from datetime import UTC, datetime
+
+    export(settings, db_conn, video, project)
+    quick.publishing.save_rights(
+        project.video_id, replace(NAMED, expires_on="2026-12-14"), confirmed=True
+    )
+    # 22:30 UTC on the 14th is already the 15th in Karachi, where the permission has lapsed.
+    quick.youtube._now = lambda: datetime(2026, 12, 14, 22, 30, tzinfo=UTC)
+    quick.youtube.settings = settings.model_copy(update={"timezone": "Asia/Karachi"})
+    assert "expired on 2026-12-14" in " ".join(
+        quick.plan(project.id, answers(quick, project.id), CHANNEL).problems
+    )
+    quick.youtube.settings = settings.model_copy(update={"timezone": "UTC"})
+    assert "expired" not in " ".join(
+        quick.plan(project.id, answers(quick, project.id), CHANNEL).problems
+    )

@@ -157,6 +157,15 @@ class Settings(BaseSettings):
     claude_price_input_per_mtok: float | None = Field(default=None, ge=0)
     claude_price_output_per_mtok: float | None = Field(default=None, ge=0)
     video_extensions: Annotated[tuple[str, ...], NoDecode] = DEFAULT_VIDEO_EXTENSIONS
+    timezone: str = "UTC"
+    """IANA zone (e.g. ``Asia/Karachi``) that decides when the daily queue's day starts."""
+
+    @field_validator("timezone")
+    @classmethod
+    def _tidy_timezone(cls, value: str) -> str:
+        # An unknown name must not stop the app from starting: days fall back to UTC and the
+        # pages show ``clock.timezone_problem``. Saving a bad name in Settings is still refused.
+        return value.strip() or "UTC"
 
     @field_validator("log_level", mode="before")
     @classmethod

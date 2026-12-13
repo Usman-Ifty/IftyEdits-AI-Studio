@@ -55,6 +55,27 @@ class VisualReview:
         data["problems"] = list(self.problems)
         return data
 
+    @classmethod
+    def from_dict(cls, data: dict[str, object]) -> VisualReview | None:
+        """Rebuild a stored review. None if the stored text is damaged."""
+
+        def opt(value: object) -> float | None:
+            return None if value is None else float(str(value))
+
+        try:
+            band = data["text_band"]
+            return cls(
+                int(str(data["frames"])),
+                opt(data["sharpness"]),
+                opt(data["brightness"]),
+                opt(data["contrast"]),
+                float(str(data["text_share"])),
+                None if band is None else (float(str(band[0])), float(str(band[1]))),  # type: ignore[index]
+                tuple(str(p) for p in data["problems"]),  # type: ignore[attr-defined]
+            )
+        except (KeyError, TypeError, ValueError, IndexError):
+            return None
+
 
 def _mean(values: Sequence[float]) -> float:
     return sum(values) / len(values)

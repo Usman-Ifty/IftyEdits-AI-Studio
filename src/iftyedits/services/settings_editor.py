@@ -17,6 +17,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from iftyedits.config import Settings
+from iftyedits.core import clock
 from iftyedits.core.errors import IftyEditsError
 
 PREFIX = "IFTYEDITS_"
@@ -33,7 +34,7 @@ class Field:
     name: str
     label: str
     kind: str
-    """``float``, ``int`` or ``bool``."""
+    """``float``, ``int``, ``bool`` or ``text``."""
     help: str
 
 
@@ -46,6 +47,12 @@ EDITABLE: dict[str, Field] = {
         Field("clip_max_candidates", "Most suggestions per video", "int", "1 to 200."),
         Field("clip_use_audio", "Use loudness to find moments", "bool", "Needs prepared audio."),
         Field("clip_use_scenes", "Use scene changes", "bool", "Helps place clean cuts."),
+        Field(
+            "timezone",
+            "Time zone (decides when the daily queue's day starts)",
+            "text",
+            "A name like Asia/Karachi or Europe/London. Default UTC.",
+        ),
         Field("youtube_daily_upload_limit", "Uploads per day limit", "int", "0 means no limit."),
         Field(
             "youtube_private_only",
@@ -91,6 +98,9 @@ def validate(base_dir: Path, changes: Mapping[str, object]) -> Settings:
     unknown = sorted(set(changes) - set(EDITABLE))
     if unknown:
         raise SettingsEditError(f"These settings cannot be edited here: {', '.join(unknown)}.")
+    zone_name = changes.get("timezone")
+    if isinstance(zone_name, str) and (bad := clock.timezone_problem(zone_name)):
+        raise SettingsEditError(f"Not saved. {bad}")
     environ = {k: v for k, v in read_env(base_dir).items() if k.startswith(PREFIX)}
     for name, value in changes.items():
         environ[f"{PREFIX}{name}".upper()] = _render(value)

@@ -17,12 +17,14 @@ from datetime import UTC, date, datetime
 from iftyedits.core import daily as dq
 from iftyedits.core.clip_models import ClipDecision
 from iftyedits.core.errors import IftyEditsError
+from iftyedits.services.quality_review import QualityReviewService
 from iftyedits.services.shorts import ShortService
 from iftyedits.storage.analytics import AnalyticsRepository
 from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.daily import (
     DailyRepository,
     EventRepository,
+    QualityRepository,
     QueueItem,
     SettingsRepository,
 )
@@ -57,6 +59,7 @@ class TickReport:
     ready: list[int] = field(default_factory=list)
     failed: list[int] = field(default_factory=list)
     skipped_rights: int = 0
+    reviewed: list[int] = field(default_factory=list)
     skipped: list[tuple[int, str]] = field(default_factory=list)
     """``(video id, reason)`` of every analysed source that was not used."""
     notes: list[str] = field(default_factory=list)
@@ -71,9 +74,15 @@ class DailyQueueService:
         self,
         conn: sqlite3.Connection,
         shorts: ShortService | None = None,
+        *,
+        tz: str = "UTC",
+        reviewer: QualityReviewService | None = None,
     ) -> None:
         self.conn = conn
         self.shorts = shorts
+        self.tz = tz
+        self.reviewer = reviewer
+        self.quality = QualityRepository(conn)
         self.events = EventRepository(conn)
         self.repo = DailyRepository(conn)
         self.options = SettingsRepository(conn)
@@ -115,7 +124,7 @@ class DailyQueueService:
     # -------------------------------------------------------------------- tick
 
     def tick(self, now: datetime | None = None) -> TickReport:
-        """Follow renders, then plan more if the queue is on.
+        """Follow renders, review finished ones, then plan more if the queue is on.
 
         Errors are reported (and kept in the persistent event log), not raised. The time of the
         last run and of the last clean run is saved, so the pages can show whether the worker is
@@ -126,6 +135,7 @@ class DailyQueueService:
         self.options.set(LAST_TICK_KEY, moment.isoformat(timespec="seconds"))
         try:
             self._follow(report)
+            self._review_ready(report)
             if not self.config().enabled:
                 report.notes.append(
                     "The queue is switched off, so nothing was planned. "
@@ -134,7 +144,7 @@ class DailyQueueService:
             elif self.shorts is None:
                 report.notes.append("The studio could not start its renderer; nothing was planned.")
             else:
-                self._plan(moment.date(), report)
+                self._plan(dq.local_today(moment, self.tz), report)
         except IftyEditsError as exc:
             report.errors.append(str(exc))
             logger.warning("Daily queue stopped: %s", exc)
@@ -154,6 +164,22 @@ class DailyQueueService:
             "last_success": self.options.get(LAST_SUCCESS_KEY),
             "last_error": self.options.get(LAST_ERROR_KEY),
         }
+
+    def _review_ready(self, report: TickReport) -> None:
+        """Run the audio and picture checks of finished Shorts that have none saved yet."""
+        if self.reviewer is None:
+            return
+        for item in self.repo.with_status(dq.READY):
+            if item.render_id is None or not self.quality.missing(item.render_id):
+                continue
+            render = self.renders.get_render(item.render_id)
+            if render is None:
+                continue
+            errors = self.reviewer.run(render)
+            if errors:
+                report.errors.extend(f"Item {item.id}: {e}" for e in errors)
+            else:
+                report.reviewed.append(item.id)
 
     def _follow(self, report: TickReport) -> None:
         for item in self.repo.with_status(dq.PROPOSED):
@@ -287,12 +313,33 @@ class DailyQueueService:
         if item.status != dq.READY:
             raise IftyEditsError("Only a finished Short can be approved.")
         problem = dq.rights_problem(
-            self.publishing.get_rights(item.video_id), datetime.now(UTC).date()
+            self.publishing.get_rights(item.video_id), dq.local_today(datetime.now(UTC), self.tz)
         )
         if problem:
             raise IftyEditsError(f"Cannot approve: {problem}")
+        missing = self.quality_missing(item)
+        if missing:
+            raise IftyEditsError(
+                "Run the audio and picture checks first (missing: " + ", ".join(missing) + ")."
+            )
         self.repo.decide(item.id, dq.APPROVED)
         return self._require(item_id)
+
+    def quality_missing(self, item: QueueItem) -> list[str]:
+        """Which required checks have no saved result for this item's render."""
+        if item.render_id is None:
+            return list(("audio", "picture"))
+        return self.quality.missing(item.render_id)
+
+    def run_quality(self, item_id: int) -> list[str]:
+        """Run and save the audio and picture checks now. Returns the error messages, if any."""
+        item = self._require(item_id)
+        if self.reviewer is None or item.render_id is None:
+            return ["The quality checks are not available for this item."]
+        render = self.renders.get_render(item.render_id)
+        if render is None:
+            return ["The finished export could not be found."]
+        return self.reviewer.run(render)
 
     def reject(self, item_id: int) -> QueueItem:
         """Turn an item down. The suggestion is also marked rejected so it teaches the ranking."""

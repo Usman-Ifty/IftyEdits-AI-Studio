@@ -72,6 +72,7 @@ from iftyedits.services.production import (
     scene_ranges,
 )
 from iftyedits.services.publishing import build_publishing_service
+from iftyedits.services.quality_review import QualityReviewService
 from iftyedits.services.shorts import ShortService, subtitle_writer
 from iftyedits.services.transcription import TranscriptionService, options_from_settings
 from iftyedits.services.translation import LocalTranslator
@@ -361,7 +362,11 @@ class Worker:
             shorts: ShortService | None = None
             while not stop.is_set():
                 try:
-                    service = DailyQueueService(conn)
+                    service = DailyQueueService(
+                        conn,
+                        tz=self.settings.timezone,
+                        reviewer=QualityReviewService(conn, self.settings),
+                    )
                     if service.config().enabled or service.repo.with_status("proposed"):
                         shorts = shorts or self._build_shorts(conn, queue)
                         service.shorts = shorts
@@ -392,7 +397,11 @@ class Worker:
     def daily_tick(self) -> None:
         """Run one planner pass on the worker's own connection (used once at start and by tests)."""
         try:
-            service = DailyQueueService(self.conn)
+            service = DailyQueueService(
+                self.conn,
+                tz=self.settings.timezone,
+                reviewer=QualityReviewService(self.conn, self.settings),
+            )
             if service.config().enabled or service.repo.with_status("proposed"):
                 service.shorts = self.shorts()  # built only when the queue has work to do
             report = service.tick()

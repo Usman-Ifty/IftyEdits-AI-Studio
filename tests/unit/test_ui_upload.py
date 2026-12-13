@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -67,8 +68,19 @@ def named_source(seeded: int, settings: Settings) -> None:
             rt.Rights(source_title="Show", creator="someone"),
             confirmed=False,
         )
+        _save_checks(conn, seeded)
     finally:
         conn.close()
+
+
+def _save_checks(conn: sqlite3.Connection, project_id: int) -> None:
+    from iftyedits.storage.daily import QualityRepository
+    from iftyedits.storage.shorts import KIND_EXPORT, ShortRepository
+
+    render = ShortRepository(conn).list_renders(project_id, KIND_EXPORT)[0]
+    quality = QualityRepository(conn)
+    quality.save(render.id, "audio", True, {})
+    quality.save(render.id, "picture", True, {})
 
 
 def _approve(app: AppTest) -> object:
@@ -366,3 +378,36 @@ def test_approve_stays_off_until_every_quality_check_is_ticked(
     assert _approve(app).disabled  # type: ignore[attr-defined]
     next(c for c in app.checkbox if c.label == labels[-1]).check().run()
     assert not _approve(app).disabled  # type: ignore[attr-defined]
+
+
+def test_upload_page_shows_and_saves_the_same_checks_as_the_daily_queue(
+    seeded: int, signed_in: Google, settings: Settings
+) -> None:
+    from iftyedits.storage.daily import QualityRepository
+    from iftyedits.storage.shorts import KIND_EXPORT, ShortRepository
+
+    conn = open_database(settings.db_path)
+    try:
+        render_id = ShortRepository(conn).list_renders(seeded, KIND_EXPORT)[0].id
+        app: AppTest = _page("upload.py").run()
+        assert not app.exception
+        assert any("has not been checked yet" in c.value for c in app.caption)
+        # A result saved elsewhere (the Daily page, or before a restart) shows up here.
+        QualityRepository(conn).save(
+            render_id,
+            "audio",
+            False,
+            {
+                "has_audio": True,
+                "mean_db": -40.0,
+                "peak_db": -3.0,
+                "silence_s": 6.0,
+                "leading_silence_s": 1.5,
+                "duration_s": 10.0,
+                "problems": ["Very quiet: shared result."],
+            },
+        )
+    finally:
+        conn.close()
+    app = _page("upload.py").run()
+    assert any("Very quiet: shared result." in w.value for w in app.warning)

@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
 import streamlit as st
 
-from iftyedits.adapters.visual_review import review_picture
 from iftyedits.core import visual_review as vr
-from iftyedits.core.errors import ExternalToolError
 
 
 def summary_rows(review: vr.VisualReview) -> dict[str, str]:
@@ -35,26 +32,20 @@ def verdict(review: vr.VisualReview) -> str:
 
 
 def show(
-    path: Path,
-    duration_s: float,
     key: str,
     *,
-    binary: str = "ffmpeg",
-    measure: Callable[..., vr.VisualReview] = review_picture,
+    load: Callable[[], vr.VisualReview | None],
+    run: Callable[[], str],
 ) -> vr.VisualReview | None:
-    """A button that samples frames once and keeps the result for this file version."""
-    stamp = f"{path}:{path.stat().st_mtime_ns if path.is_file() else 0}"
-    store = st.session_state.setdefault("picture-review", {})
+    """A button that samples frames and shows the saved result (see ``audio_panel.show``)."""
     if st.button("Check the picture", key=f"{key}-btn", help="Samples a few frames."):
-        try:
-            store[key] = (stamp, measure(path, duration_s, binary=binary))
-        except ExternalToolError as exc:
-            store.pop(key, None)
-            st.error(str(exc))
-    saved = store.get(key)
-    if saved is None or saved[0] != stamp:
+        problem = run()
+        if problem:
+            st.error(problem)
+    review = load()
+    if review is None:
+        st.caption("The picture has not been checked yet. Approval needs this check.")
         return None
-    review: vr.VisualReview = saved[1]
     st.table(summary_rows(review))
     for problem in review.problems:
         st.warning(problem)

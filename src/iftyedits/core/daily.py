@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
+from iftyedits.core import clock
 from iftyedits.core import rights as rt
 
 PROPOSED = "proposed"
@@ -49,6 +50,11 @@ def clamp_per_day(value: int) -> int:
 def rights_problem(rights: rt.Rights | None, today: date | None = None) -> str:
     """Why a source may not be used automatically (empty when it is cleared)."""
     return rt.cleared_problem(rights, today)
+
+
+def local_today(now: datetime, tz_name: str) -> date:
+    """The calendar date of ``now`` in the owner's time zone (UTC if the name is unusable)."""
+    return clock.local_today(now, tz_name)
 
 
 def room_left(open_today: int, per_day: int) -> int:

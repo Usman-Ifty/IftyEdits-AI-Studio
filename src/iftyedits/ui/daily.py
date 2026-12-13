@@ -47,6 +47,13 @@ def health_lines(health: dict[str, str], workers: list[str]) -> list[str]:
     return lines
 
 
+def quality_note(missing: list[str]) -> str:
+    """Whether the required checks are saved for an item."""
+    if not missing:
+        return "Audio and picture checks are saved."
+    return "Still to check before approval: " + " and ".join(missing) + "."
+
+
 def item_rows(items: list[QueueItem]) -> list[dict[str, str]]:
     """History table."""
     return [

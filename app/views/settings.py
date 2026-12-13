@@ -26,6 +26,7 @@ from iftyedits.adapters.ai_router import (
 )
 from iftyedits.adapters.llm import endpoint_host, is_local
 from iftyedits.config import Settings, project_home
+from iftyedits.core import clock
 from iftyedits.core import usage as ai_us
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.core.usage import estimate_cost
@@ -333,6 +334,8 @@ with tab_edit:
         "These values are saved to the `.env` file next to the app. They apply the next time "
         "the app and the worker start. Secrets such as API keys are never edited here."
     )
+    if zone_problem := clock.timezone_problem(settings.timezone):
+        st.warning(zone_problem)
     saved_env = settings_editor.read_env(project_home())
     with st.form("settings-edit"):
         changes: dict[str, object] = {}
@@ -349,6 +352,10 @@ with tab_edit:
                         field.label, value=int(current), step=1, key=key, help=field.help
                     )
                 )
+            elif field.kind == "text":
+                changes[field.name] = st.text_input(
+                    field.label, value=str(current), key=key, help=field.help
+                ).strip()
             else:
                 changes[field.name] = float(
                     st.number_input(

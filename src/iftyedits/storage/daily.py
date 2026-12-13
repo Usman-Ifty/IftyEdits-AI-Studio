@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 
@@ -162,6 +163,42 @@ class SettingsRepository:
         """Every saved setting."""
         rows = self.conn.execute("SELECT key, value FROM app_settings").fetchall()
         return {r["key"]: r["value"] for r in rows}
+
+
+class QualityRepository:
+    """Saved audio and picture reviews, one of each kind per render."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def save(self, render_id: int, kind: str, ok: bool, result: dict[str, object]) -> None:
+        """Keep (or replace) the review of one kind for a render."""
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO quality_reviews (render_id, kind, ok, result_json, created_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(render_id, kind) DO UPDATE SET "
+                "ok = excluded.ok, result_json = excluded.result_json, "
+                "created_at = excluded.created_at",
+                (render_id, kind, int(ok), json.dumps(result), utc_now()),
+            )
+
+    def get(self, render_id: int, kind: str) -> dict[str, object] | None:
+        """The saved review (with ``ok``), or None if it was never run."""
+        row = self.conn.execute(
+            "SELECT ok, result_json, created_at FROM quality_reviews "
+            "WHERE render_id = ? AND kind = ?",
+            (render_id, kind),
+        ).fetchone()
+        if row is None:
+            return None
+        data: dict[str, object] = json.loads(row["result_json"])
+        data["ok"] = bool(row["ok"])
+        data["reviewed_at"] = row["created_at"]
+        return data
+
+    def missing(self, render_id: int, kinds: tuple[str, ...] = ("audio", "picture")) -> list[str]:
+        """Which required reviews have not been saved for this render."""
+        return [k for k in kinds if self.get(render_id, k) is None]
 
 
 @dataclass(frozen=True, slots=True)

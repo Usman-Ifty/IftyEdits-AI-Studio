@@ -18,6 +18,7 @@ from iftyedits.core import tiktok as tt
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.publishing import PublishingService
+from iftyedits.services.quality_review import QualityReviewService
 from iftyedits.services.quick_upload import CONFIRMATION, Choices, QuickUploadService
 from iftyedits.services.shorts import build_short_service
 from iftyedits.services.thumbnails import ThumbnailService, build_thumbnail_service
@@ -457,19 +458,19 @@ with closing(open_database(settings.db_path)) as conn:
             st.video(str(path))
             st.caption("Filename")
             st.markdown(escape_markdown(path.name))
-            audio_panel.show(
-                path,
-                render.duration_s or 0.0 if render else 0.0,
-                bool(render.has_audio) if render else False,
-                f"up-audio-{pid}-{render.id if render else 0}",
-                binary=settings.ffmpeg_path,
-            )
-            picture_panel.show(
-                path,
-                render.duration_s or 0.0 if render else 0.0,
-                f"up-picture-{pid}-{render.id if render else 0}",
-                binary=settings.ffmpeg_path,
-            )
+            if render is not None:
+                checked = render
+                reviewer = QualityReviewService(youtube.conn, settings)
+                audio_panel.show(
+                    f"up-audio-{pid}-{checked.id}",
+                    load=lambda: reviewer.load_audio(checked.id),
+                    run=lambda: reviewer.run_audio(checked),
+                )
+                picture_panel.show(
+                    f"up-picture-{pid}-{checked.id}",
+                    load=lambda: reviewer.load_picture(checked.id),
+                    run=lambda: reviewer.run_picture(checked),
+                )
         else:
             st.warning("The exported video is missing. Export this Short again.")
         if outdated:

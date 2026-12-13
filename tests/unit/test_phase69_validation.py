@@ -32,6 +32,7 @@ from iftyedits.core.shorts import ShortConfig
 from iftyedits.services.ingest import IngestService
 from iftyedits.services.publishing import PublishingService
 from iftyedits.services.upload_package import build_package, write_package
+from iftyedits.storage.daily import QualityRepository
 from iftyedits.storage.db import open_database
 from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRepository
 from iftyedits.storage.transcripts import NewTranscript, TranscriptRepository
@@ -203,7 +204,15 @@ def project(db_conn: sqlite3.Connection, video: Video) -> ShortProject:
     return ShortRepository(db_conn).create_project(video.id, "k", "Park scene", 0.0, 20.0, CONFIG)
 
 
-def export(settings: Settings, conn: sqlite3.Connection, video: Video, p: ShortProject) -> int:
+def export(
+    settings: Settings,
+    conn: sqlite3.Connection,
+    video: Video,
+    p: ShortProject,
+    *,
+    checked: bool = True,
+) -> int:
+    """A finished export. ``checked`` also saves its audio and picture reviews."""
     repo = ShortRepository(conn)
     digest = p.config.config_hash(video_sha256=video.sha256, kind=KIND_EXPORT, has_audio=True)
     render = repo.create_render(p.id, KIND_EXPORT, digest, p.config)
@@ -220,6 +229,10 @@ def export(settings: Settings, conn: sqlite3.Connection, video: Video, p: ShortP
         has_audio=True,
         encoder="libx264",
     )
+    if checked:
+        quality = QualityRepository(conn)
+        quality.save(render.id, "audio", True, {})
+        quality.save(render.id, "picture", True, {})
     return render.id
 
 
