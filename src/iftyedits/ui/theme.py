@@ -17,6 +17,25 @@ TONES = {
     "muted": ("#8C97B2", "rgba(140, 151, 178, 0.14)"),
 }
 
+TOAST_MARK = "#ie-toast-"
+"""A toast starts with an empty link to this plus its kind (see ``ui.notify``)."""
+TOAST_TONES = {"error": "bad", "success": "good", "warning": "warn", "info": "info"}
+
+
+def toast_css() -> str:
+    """Border, tint and icon colour for each kind of toast."""
+    rules = [f'[data-testid="stToast"] a[href^="{TOAST_MARK}"] {{ display: none; }}']
+    for kind, tone in TOAST_TONES.items():
+        colour = TONES[tone][0]
+        toast = f'[data-testid="stToast"]:has(a[href="{TOAST_MARK}{kind}"])'
+        rules.append(
+            f"{toast} {{ border: 1px solid {colour}; border-left: 6px solid {colour}; "
+            f"background: linear-gradient(90deg, {colour}33, #101727 70%); }}"
+        )
+        rules.append(f'{toast} [data-testid="stToastDynamicIcon"] {{ color: {colour}; }}')
+    return "\n".join(rules)
+
+
 CSS = """
 <style>
 .block-container { padding-top: 2.2rem; padding-bottom: 3rem; max-width: 1280px; }
@@ -28,23 +47,37 @@ h2, h3 { font-weight: 650; letter-spacing: -0.01em; }
   border: 1px solid #243049; border-radius: 14px; padding: 14px 16px;
 }
 [data-testid="stMetricLabel"] { color: #8C97B2; }
+[data-testid="stMetricValue"] { font-size: 1.35rem; line-height: 1.3; }
+[data-testid="stMetricValue"] > div { white-space: normal; overflow-wrap: anywhere; }
 div[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 14px; }
 .stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
   background: linear-gradient(135deg, #7C6CFF 0%, #4C8DFF 100%); border: 0; color: #fff;
   font-weight: 650;
 }
 .stButton > button, .stFormSubmitButton > button { border-radius: 10px; }
+.stButton > button p, .stFormSubmitButton > button p { white-space: normal; }
+/* Checkbox sentences must be readable in full: they are statements the owner agrees to. */
+[data-testid="stCheckbox"] .stMarkdownEllipsis, [data-testid="stCheckbox"] .stMarkdownEllipsis p {
+  white-space: normal; overflow: visible; text-overflow: clip;
+}
+.stButton > button:disabled, .stFormSubmitButton > button:disabled {
+  opacity: .45; filter: grayscale(.7);
+}
+.stButton > button:focus-visible, .stFormSubmitButton > button:focus-visible {
+  outline: 2px solid #5CC8FF; outline-offset: 2px;
+}
+[data-testid="stImage"] img { border-radius: 12px; }
 .ie-hero {
-  border: 1px solid #243049; border-radius: 18px; padding: 26px 30px; margin-bottom: 18px;
+  border: 1px solid #243049; border-radius: 16px; padding: 16px 22px; margin-bottom: 14px;
   background: radial-gradient(900px 260px at 0% 0%, rgba(124,108,255,.22), transparent 60%),
               radial-gradient(700px 240px at 100% 0%, rgba(76,141,255,.16), transparent 60%),
               #101727;
 }
-.ie-hero h1 { margin: 0 0 6px 0; font-size: 2rem; }
+.ie-hero h1 { margin: 0; padding: 0 0 4px 0; font-size: 1.6rem; }
 .ie-hero p { margin: 0; color: #B6BFD6; max-width: 46rem; }
 .ie-pill {
   display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .78rem;
-  font-weight: 600; border: 1px solid transparent; white-space: nowrap;
+  font-weight: 600; border: 1px solid transparent; max-width: 100%; overflow-wrap: anywhere;
 }
 .ie-card {
   border: 1px solid #243049; border-radius: 14px; padding: 14px 16px; margin-bottom: 10px;
@@ -86,12 +119,15 @@ div[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 14px; }
   color:#FFC857; border-color:#FFC85766; background:rgba(255,200,87,.10);
 }
 .ie-journey .ie-step.next b { background:#FFC857; color:#1A1405; }
-.ie-gallery-card {
-  border:1px solid #243049; border-radius:14px; padding:12px 14px; background:#101727;
-  margin-bottom: 6px;
+.ie-gallery-card { padding: 2px 2px 6px 2px; }
+.ie-gallery-card .ie-title {
+  font-weight: 650; overflow-wrap: anywhere; line-height: 1.35; min-height: 2.7em;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
-.ie-gallery-card .ie-title { font-weight: 650; overflow-wrap: anywhere; }
-.ie-gallery-card .ie-meta { color:#8C97B2; font-size:.82rem; margin-top:2px; }
+.ie-gallery-card .ie-meta {
+  color:#8C97B2; font-size:.82rem; margin-top:2px; line-height: 1.45; min-height: 2.9em;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
 .ie-empty {
   border: 1px dashed #2F3D5E; border-radius: 14px; padding: 22px; text-align:center;
   color:#8C97B2; background: rgba(16,23,39,.6);
@@ -100,12 +136,37 @@ div[data-testid="stVerticalBlockBorderWrapper"] { border-radius: 14px; }
 code, pre { overflow-wrap: anywhere; white-space: pre-wrap !important; }
 @media (max-width: 900px) {
   .block-container { padding-left: 1rem; padding-right: 1rem; }
-  .ie-hero { padding: 18px; }
-  .ie-hero h1 { font-size: 1.5rem; }
+  [data-testid="stImage"] img {
+    max-height: 360px; width: auto !important; margin: 0 auto; display: block;
+  }
+  [data-testid="stFullScreenFrame"] > div { width: 100%; }
+  .ie-hero { padding: 14px 16px; }
+  .ie-hero h1 { font-size: 1.35rem; }
+}
+/* The editor's live preview stays on screen while the controls scroll. */
+[data-testid="stColumn"]:has(.st-key-live-preview) {
+  position: sticky; top: 3.5rem; align-self: flex-start;
+}
+.st-key-live-shot [data-testid="stImage"] img {
+  max-height: max(240px, calc(100vh - 30rem)); width: auto !important; max-width: 100%;
+  margin: 0 auto; display: block;
+}
+.st-key-live-shot [data-testid="stFullScreenFrame"] > div { width: 100%; }
+.st-key-live-video video {
+  max-height: max(240px, calc(100vh - 30rem)); max-width: 100%; margin: 0 auto; display: block;
+}
+/* The preview video and the export stay side by side, also on a narrow window. */
+.st-key-video-pair [data-testid="stHorizontalBlock"] { flex-direction: row; flex-wrap: nowrap; }
+.st-key-video-pair [data-testid="stColumn"] { min-width: 0; }
+@media (max-width: 640px) {
+  .st-key-video-pair [data-testid="stColumn"]:first-child,
+  .st-key-video-pair [data-testid="stColumn"]:last-child { display: none; }
+  /* stacked on a phone: the preview comes first, above the controls */
+  [data-testid="stColumn"]:has(.st-key-live-preview) { position: static; order: -1; }
 }
 @keyframes ie-rise {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
+  from { transform: translateY(6px); }
+  to { transform: none; }
 }
 .ie-hero, .ie-card, .ie-empty { animation: ie-rise .28s ease-out both; }
 .ie-pill { transition: background-color .2s ease, border-color .2s ease; }
@@ -113,7 +174,7 @@ code, pre { overflow-wrap: anywhere; white-space: pre-wrap !important; }
   .ie-hero, .ie-card, .ie-empty, .ie-pill { animation: none; transition: none; }
 }
 </style>
-"""
+""".replace("</style>", toast_css() + "\n</style>")
 
 
 def pill(text: str, tone: str = "muted") -> str:
@@ -231,7 +292,7 @@ def brand() -> str:
     """The sidebar logo block."""
     return (
         '<div class="ie-brand"><div class="ie-logo">I</div><div>'
-        '<div class="ie-name">IftyEdits</div><div class="ie-sub">AI Shorts Studio</div>'
+        '<div class="ie-name">IftyClips</div><div class="ie-sub">Long videos to Shorts</div>'
         "</div></div>"
     )
 

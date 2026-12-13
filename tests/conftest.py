@@ -22,10 +22,20 @@ FAKE_VIDEO = b"FAKEVIDEO"
 FAKE_AUDIO = b"FAKEAUDIO"
 
 
+@pytest.fixture(autouse=True)
+def _never_the_real_trash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IFTYEDITS_TRASH_DIR", str(tmp_path / "trash"))
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     """Settings rooted in a temporary directory."""
-    s = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models", min_free_bytes=0)
+    s = Settings(
+        data_dir=tmp_path / "data",
+        models_dir=tmp_path / "models",
+        trash_dir=tmp_path / "trash",
+        min_free_bytes=0,
+    )
     for directory in (s.originals_dir, *s.output_roots):
         directory.mkdir(parents=True)
     return s

@@ -23,6 +23,7 @@ import logging
 import time
 import wave
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +173,42 @@ class FasterWhisperTranscriber:
         self._model, self._key = model, key
         return model
 
+    def translate(
+        self,
+        audio: Path,
+        model_dir: Path,
+        options: TranscriptionOptions,
+        *,
+        cancel: CancelToken | None = None,
+    ) -> tuple[TranscriptSegment, ...]:
+        """English text for the speech in ``audio``, as timestamped segments.
+
+        Needs a model that can translate (``small``, ``medium``, ``large-v3``; the turbo
+        models cannot). Word timings are used only to place the segments well and are then
+        dropped: they cannot be trusted for words in another language.
+        """
+        model = self._load(model_dir, options)
+        try:
+            raw_segments, _ = model.transcribe(
+                load_wav(audio),
+                language=options.language,
+                task="translate",
+                beam_size=options.beam_size,
+                word_timestamps=True,
+                vad_filter=options.vad_filter,
+                condition_on_previous_text=False,
+            )
+            out: list[TranscriptSegment] = []
+            for raw in raw_segments:
+                if cancel is not None and cancel.is_set():
+                    raise JobCancelledError("Translation cancelled")
+                out.append(replace(convert_segment(raw), words=()))
+        except (JobCancelledError, TranscriptionError):
+            raise
+        except Exception as exc:
+            raise TranscriptionError(f"Translation failed: {type(exc).__name__}: {exc}") from exc
+        return tuple(out)
+
     def transcribe(
         self,
         audio: Path,
@@ -201,15 +238,25 @@ class FasterWhisperTranscriber:
             samples = load_wav(audio)
         except (wave.Error, EOFError, OSError) as exc:
             raise TranscriptionError(f"Could not read the prepared audio: {exc}") from exc
-        try:
-            raw_segments, info = model.transcribe(
+
+        def recognise(language: str | None) -> tuple[Any, Any]:
+            result: tuple[Any, Any] = model.transcribe(
                 samples,
-                language=options.language,
+                language=language,
                 task="transcribe",
                 beam_size=options.beam_size,
                 word_timestamps=options.word_timestamps,
                 vad_filter=options.vad_filter,
             )
+            return result
+
+        try:
+            spoken = "hi" if options.language == "ur" else options.language
+            raw_segments, info = recognise(spoken)
+            if info.language == "ur":
+                # Spoken Urdu and Hindi sound the same. Devanagari keeps the vowels, so it
+                # can be written in Roman letters; Urdu script cannot.
+                raw_segments, info = recognise("hi")
             duration = float(info.duration) if info.duration is not None else None
             for raw in raw_segments:
                 check()

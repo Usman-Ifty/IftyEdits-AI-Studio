@@ -60,6 +60,8 @@ class SourceMetadata:
     license: str | None
     is_live: bool
     description: str = ""
+    heatmap: tuple[tuple[float, float, float], ...] = ()
+    """YouTube's "most replayed" graph as ``(start_s, end_s, value)``; often empty."""
 
 
 def parse_video_url(text: str) -> VideoUrl:

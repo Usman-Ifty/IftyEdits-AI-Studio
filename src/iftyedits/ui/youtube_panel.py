@@ -17,10 +17,14 @@ from iftyedits.core import youtube as yt
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.youtube_upload import YouTubeUploadService, build_youtube_service
 from iftyedits.storage.db import open_database
+from iftyedits.storage.thumbnails import thumbnail_path
 from iftyedits.storage.youtube import UploadRecord
-from iftyedits.ui import theme
+from iftyedits.ui import chrome, notify, theme
 from iftyedits.ui.formatting import human_size, utc_short
 
+PUBLIC_WARNING = (
+    "Public: anyone can watch it once YouTube has processed it, and subscribers may be notified."
+)
 _TONES = {
     yt.DRAFT: "warn",
     yt.APPROVED: "accent",
@@ -42,7 +46,7 @@ def _flash(key: str) -> None:
         st.success(message)
     error = st.session_state.pop(f"{key}-err", None)
     if error:
-        st.error(error)
+        notify.error(error)
 
 
 def _show_url(slot: DeltaGenerator, url: str) -> None:
@@ -78,8 +82,9 @@ def connection_card(settings: Settings) -> None:
                     finally:
                         conn2.close()
             except IftyEditsError as exc:
-                st.error(str(exc))
+                notify.error(exc)
             else:
+                st.session_state.pop(chrome.UPLOAD_CHANNEL_KEY, None)
                 st.rerun()
         return
     st.markdown(theme.pill("Connected", "good"), unsafe_allow_html=True)
@@ -90,6 +95,7 @@ def connection_card(settings: Settings) -> None:
             service2.disconnect()
         finally:
             conn2.close()
+        st.session_state.pop(chrome.UPLOAD_CHANNEL_KEY, None)
         st.rerun()
 
 
@@ -98,8 +104,8 @@ def render(settings: Settings, project_id: int) -> None:
     st.markdown(
         theme.hero(
             "Upload to YouTube (optional)",
-            "Review exactly what will be sent, then approve it. The video is uploaded as "
-            "Private or Unlisted only. The studio never publishes or schedules.",
+            "Review exactly what will be sent, then approve it. The video is uploaded with "
+            "the visibility you chose. Scheduling is on the Schedule page.",
         ),
         unsafe_allow_html=True,
     )
@@ -126,6 +132,28 @@ def _act(settings: Settings, action: Callable[[YouTubeUploadService], object], o
         st.session_state["yt-ok"] = ok
     finally:
         conn.close()
+
+
+def latest_upload(settings: Settings, project_id: int) -> None:
+    """Progress or result of the newest approved upload of a Short, refreshed while it runs."""
+
+    @st.fragment(run_every=3)
+    def block() -> None:
+        service, conn = _service(settings)
+        try:
+            records = service.records(project_id)
+            latest = records[0] if records else None
+            if latest is None:
+                return
+            if latest.status in (yt.APPROVED, yt.UPLOADING):
+                _progress(settings, latest)
+            elif latest.status in (yt.UPLOADED, yt.FAILED):
+                _outcome(settings, latest)
+        finally:
+            conn.close()
+
+    _flash("yt")
+    block()
 
 
 def _status_block(settings: Settings, project_id: int) -> None:
@@ -206,9 +234,12 @@ def _next_hint(ready: bool, can_confirm: bool, label: str, status: str) -> str:
     if status == yt.APPROVED:
         return "Approved. The background worker will start the upload shortly."
     if status == yt.UPLOADING:
-        return "Uploading now. You can cancel; nothing is published either way."
+        return "Uploading now. You can cancel until the whole file has been sent."
     if status == yt.UPLOADED:
-        return "Done. Open it in YouTube Studio to check it and publish it yourself."
+        return (
+            "Done. Open it in YouTube Studio to check it. If it is not public, you publish it "
+            "yourself there."
+        )
     if ready:
         return (
             "Your checklist is confirmed. Press “Review upload details” to see what would be sent."
@@ -231,12 +262,18 @@ def _draft(settings: Settings, service: YouTubeUploadService, record: UploadReco
     d = record.details
     st.markdown("#### Check every detail, then approve")
     st.markdown(theme.pill(record.label, _TONES[record.status]), unsafe_allow_html=True)
+    name = str(d.get("thumbnail_name", ""))
+    picture = thumbnail_path(settings, record.project_id, name) if name else None
+    if picture is not None:
+        st.caption("Thumbnail to be set after the upload")
+        st.image(str(picture), width=180)
     st.table(
         {
             "Destination channel": f"{d['channel_title']} ({d['channel_id']})",
             "Video file": f"{d['file_name']} · {human_size(int(d['file_size']))}",
             "File fingerprint (SHA-256)": str(d["file_sha256"])[:16] + "…",
             "Visibility": str(d["visibility"]).capitalize(),
+            **({"Becomes PUBLIC at (UTC)": str(d["publish_at"])} if d.get("publish_at") else {}),
             "Made for kids": "Yes" if d["made_for_kids"] else "No",
             "Title": str(d["title"]),
         }
@@ -249,10 +286,12 @@ def _draft(settings: Settings, service: YouTubeUploadService, record: UploadReco
         key=f"yt-desc-{record.id}",
     )
     st.caption("Search tags: " + (", ".join(d["tags"]) or "none"))
+    after = (
+        PUBLIC_WARNING if d["visibility"] == "public" else "To make it public, use YouTube Studio."
+    )
     st.warning(
         "Nothing has been sent yet. After approval the video is uploaded as "
-        f"{d['visibility']}; you publish it yourself in YouTube Studio. Uploading uses your "
-        "YouTube API quota."
+        f"{d['visibility']}. {after} Uploading uses your YouTube API quota."
     )
     typed = st.text_input(
         f"Type “{yt.APPROVAL_TEXT}” to approve this exact upload",
@@ -303,15 +342,34 @@ def _outcome(settings: Settings, record: UploadRecord) -> None:
         st.markdown(theme.pill("Cancelled by you", "muted"), unsafe_allow_html=True)
     else:
         st.markdown(theme.pill(record.label, _TONES[record.status]), unsafe_allow_html=True)
-    if record.status == yt.UPLOADED and record.studio_url:
+    publish_at = str(record.details.get("publish_at", ""))
+    if record.status == yt.UPLOADED and record.studio_url and publish_at:
         st.success(
-            f"Uploaded as {record.details.get('visibility')}. It is NOT public. "
-            f"[Open in YouTube Studio]({record.studio_url}) to check and publish it."
+            f"Uploaded as private, scheduled for {publish_at} (UTC). "
+            f"[Open in YouTube Studio]({record.studio_url}) to change or cancel."
         )
+        if record.schedule_note:
+            if record.schedule_note.startswith("Schedule not"):
+                st.warning(record.schedule_note)
+            else:
+                st.caption(record.schedule_note)
+    elif record.status == yt.UPLOADED and record.studio_url:
+        sent = record.details.get("visibility")
+        studio = f"[Open in YouTube Studio]({record.studio_url})"
+        st.success(
+            f"Uploaded as public. {studio} to confirm it: YouTube may keep it private."
+            if sent == "public"
+            else f"Uploaded as {sent}. It is NOT public. {studio} to check and publish it."
+        )
+    if record.thumbnail_note:
+        if record.thumbnail_note.startswith("Thumbnail not"):
+            st.warning(record.thumbnail_note)
+        else:
+            st.caption(record.thumbnail_note)
     if cancelled:
         st.info(record.error or "You cancelled this upload. Nothing was published.")
     elif record.status == yt.FAILED:
-        st.error(record.error or "The upload failed.")
+        notify.error_once(record.error or "The upload failed.", key=f"upload-{record.id}")
         if record.error_kind == yt.KIND_QUOTA:
             st.caption(
                 "Quota errors clear on their own; try again later. Manual export still works."

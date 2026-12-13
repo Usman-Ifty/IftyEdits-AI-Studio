@@ -13,8 +13,10 @@ st.markdown(
     ),
     unsafe_allow_html=True,
 )
-tab_library, tab_transcripts = st.tabs(["Videos", "Transcripts"])
+tab_library, tab_transcripts, tab_join = st.tabs(["Videos", "Transcripts", "Join Shorts"])
 with tab_library:
     chrome.run_view("library")
 with tab_transcripts:
     chrome.run_view("transcripts")
+with tab_join:
+    chrome.run_view("join")

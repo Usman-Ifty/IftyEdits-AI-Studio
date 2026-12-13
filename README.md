@@ -1,6 +1,7 @@
 # IftyEdits AI Studio
 
-Local-first AI studio that turns long-form video into YouTube Shorts.
+Local-first AI studio that turns long-form video into YouTube Shorts. The app is called
+**IftyClips** on screen.
 Built for Apple Silicon (M1 Max). Development rules live in [CLAUDE.md](CLAUDE.md). The phased product plan is in
 [docs/ROADMAP.md](docs/ROADMAP.md), status in [docs/PROGRESS.md](docs/PROGRESS.md) and
 decisions in [docs/DECISIONS.md](docs/DECISIONS.md). How to use the app:
@@ -21,6 +22,7 @@ with an explainable algorithmic score on the **Clips** page. Nothing is rendered
 - macOS on Apple Silicon (Linux works for development and CI)
 - [uv](https://docs.astral.sh/uv/) (manages Python 3.12; system Python is not used)
 - FFmpeg and ffprobe on `PATH` (Homebrew)
+- FriBiDi (`brew install fribidi`), only for Hindi letters typed into captions
 - Disk space for speech models (74 MB to 2.9 GB each, downloaded only on request)
 
 ## Setup
@@ -30,6 +32,7 @@ uv sync
 cp .env.example .env
 uv run iftyedits check
 uv run iftyedits models download small   # optional now; also available in the UI
+uv run iftyedits models download yunet   # 227 KB face model for face-aware cropping
 ```
 
 ## Running
@@ -37,7 +40,7 @@ uv run iftyedits models download small   # optional now; also available in the U
 Start the dashboard and a background worker together (binds to `127.0.0.1:8501`):
 
 ```bash
-uv run iftyedits ui
+uv run iftyedits ui          # or double-click IftyClips.command in Finder
 ```
 
 The port is checked first, and the worker starts only after the dashboard is healthy. If a healthy
@@ -54,6 +57,12 @@ uv run streamlit run app/Home.py
 
 `.streamlit/config.toml` binds Streamlit to `127.0.0.1` and disables usage statistics.
 
+### Remote access
+
+`tailscale serve --bg 8501` gives the dashboard a private HTTPS address inside your Tailscale
+network; Streamlit stays bound to `127.0.0.1`. The app has no login: never use Tailscale Funnel or
+another public address. Steps are in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
 ### CLI
 
 | Command | What it does |
@@ -62,7 +71,8 @@ uv run streamlit run app/Home.py
 | `iftyedits enqueue PATH... [-r] [--process]` | Queue files or folders for the worker; `--process` also prepares media |
 | `iftyedits worker [--once]` | Run queued jobs (imports, preparation, transcription, downloads, production) |
 | `iftyedits fetch URL [--process]` | Queue a download of a YouTube link (only for videos you may use) |
-| `iftyedits produce SOURCE [--clips N] [--min-score S] [--captions P] [--force]` | Queue the whole link-to-Shorts pipeline for a link, video id or SHA-256 prefix |
+| `iftyedits analytics [list\|add LINK\|refresh]` | Follow uploaded Shorts and fetch their numbers (read only) |
+| `iftyedits produce SOURCE [--clips N] [--min-score S] [--captions P] [--layout auto\|split\|full\|crop] [--caption-language english\|spoken] [--force]` | Queue the whole link-to-Shorts pipeline for a link, video id or SHA-256 prefix |
 | `iftyedits process VIDEO... \| --all [--stage S] [--force]` | Queue media preparation (audio, proxy, thumbnail) |
 | `iftyedits models [list\|download NAME\|verify NAME]` | List, download or verify speech models |
 | `iftyedits transcribe VIDEO... \| --all [--model M] [--language L] [--force]` | Queue transcription |
@@ -88,22 +98,26 @@ hidden file, other extension, subfolder without `-r`) is listed with its reason.
 **Clips → Edit as a Short** opens an editor to trim a suggestion, frame it for 9:16, edit
 captions, adjust look and sound, render a preview and export an H.264/AAC MP4 (1080x1920,
 VideoToolbox when available, libx264 otherwise) to `data/exports/shorts/`. Captions are drawn
-with Pillow because the installed FFmpeg has no text filters. Planned, not built: face-aware
-transitions, multi-clip timelines, emphasis words. See D24 and D25 in
+with Pillow because the installed FFmpeg has no text filters. Planned, not built:
+transitions, multi-clip timelines, speaker tracking, side-by-side split screens. See D24, D25, D36,
+D42 and D43 in
 [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## One-click production (Phase 4)
 
 Paste a YouTube link on **Import** (tick that you may use the video) and press **Produce
 Shorts**, or run `iftyedits produce <link>`. One job downloads the video, prepares media,
-transcribes, finds the best moments, picks a steady crop and exports each chosen clip as its
+transcribes, finds the best moments, frames them and exports each chosen clip as its
 own 1080x1920 MP4 in `data/exports/shorts/<title>-v<id>/`. Each file is checked with ffprobe.
 Re-running reuses finished stages and never overwrites an export. Needs a running worker
-(`iftyedits ui` starts one). **Finished Shorts** lists the files; **Guides & Help** walks through it.
+(`iftyedits ui` starts one). **My Shorts** lists the files; **Guides & Help** walks through it.
 `--review` lists the picks without rendering; `--min-length` and `--max-length` bound clip
-length. Weak clips are never added to reach the count. When the picture is wide the crop can
-follow the busiest part of the scene smoothly (it does not recognise faces); a crop you set by
-hand always wins. Caption presets: Classic, Boxed, Highlight, Minimal, Impact, Studio, Clean,
+length. Weak clips are never added to reach the count. A video with a face camera in a corner
+(gaming, reactions) shows that camera on top and the game below, filling the screen; `--layout
+split`, `full` or `crop` forces a layout. Captions are translated into English on this computer
+(`--caption-language spoken` keeps the words as said). Otherwise, when the picture is wide, the crop
+follows faces if the face model is installed (it never identifies anyone), otherwise the busiest
+part of the scene; a crop you set by hand always wins. Caption presets: Classic, Boxed, Highlight, Minimal, Impact, Studio, Clean,
 Punchy, Cinematic, Mobile; optional colouring of key words.
 Downloading does not grant rights: you are responsible for being allowed to use each video.
 
@@ -185,11 +199,13 @@ Relative paths resolve against `IFTYEDITS_HOME`, or the current directory if uns
 | `IFTYEDITS_HOME` | current directory | Project root for `.env` and relative paths |
 | `IFTYEDITS_DATA_DIR` | `./data` | Root of local data |
 | `IFTYEDITS_MODELS_DIR` | `./models` | Model weights cache |
+| `IFTYEDITS_TRANSLATION_MODEL` | `small` | Speech model for English captions; turbo models cannot translate |
+| `IFTYEDITS_FACE_FRAMING` | `true` | Follow faces with the crop when the face model is installed |
 | `IFTYEDITS_LOG_LEVEL` | `INFO` | Log level |
 | `IFTYEDITS_FFPROBE_PATH` | `ffprobe` | ffprobe executable |
 | `IFTYEDITS_PROBE_TIMEOUT_S` | `60` | ffprobe timeout per file |
 | `IFTYEDITS_FFMPEG_PATH` | `ffmpeg` | ffmpeg executable |
-| `IFTYEDITS_FFMPEG_TIMEOUT_S` | `21600` | Limit for one FFmpeg command |
+| `IFTYEDITS_FFMPEG_TIMEOUT_S` | `86400` | Limit for one FFmpeg command |
 | `IFTYEDITS_PROXY_ENCODER` | `auto` | `auto`, `h264_videotoolbox` or `libx264` |
 | `IFTYEDITS_MIN_FREE_BYTES` | `2147483648` | Free space that must remain after an import |
 | `IFTYEDITS_VIDEO_EXTENSIONS` | `.mp4,.m4v,.mov,.mkv,.webm,.avi,.mts,.m2ts,.mxf` | Accepted extensions |
@@ -200,37 +216,78 @@ Relative paths resolve against `IFTYEDITS_HOME`, or the current directory if uns
 | `IFTYEDITS_TRANSCRIPTION_BEAM_SIZE` | `5` | Beam size (1 to 10) |
 | `IFTYEDITS_TRANSCRIPTION_VAD` | `true` | Skip silence with voice-activity detection |
 | `IFTYEDITS_TRANSCRIPTION_WORD_TIMESTAMPS` | `true` | Store word timings |
-| `IFTYEDITS_TRANSCRIPTION_TIMEOUT_S` | `21600` | Limit for one transcription job |
+| `IFTYEDITS_TRANSCRIPTION_TIMEOUT_S` | `172800` | Limit for one transcription job |
 | `IFTYEDITS_CLIP_MIN_S` / `_TARGET_S` / `_MAX_S` | `15` / `40` / `60` | Preferred clip length in seconds (min <= target <= max) |
-| `IFTYEDITS_CLIP_MAX_CANDIDATES` | `20` | Suggestions kept per video |
+| `IFTYEDITS_CLIP_MAX_CANDIDATES` | `120` | Suggestions kept per video |
 | `IFTYEDITS_CLIP_MAX_OVERLAP` | `0.5` | Largest overlap allowed between two suggestions (0 to 1) |
 | `IFTYEDITS_CLIP_SCENE_THRESHOLD` | `0.3` | FFmpeg scene-change sensitivity |
 | `IFTYEDITS_CLIP_USE_AUDIO` / `_USE_SCENES` | `true` | Use loudness and scene changes as evidence |
-| `IFTYEDITS_URL_MAX_DURATION_S` | `14400` | Refuse links to videos longer than this |
-| `IFTYEDITS_URL_DOWNLOAD_TIMEOUT_S` | `3600` | Limit for one download |
-| `IFTYEDITS_URL_MAX_FILESIZE_MB` | `4096` | Largest download accepted |
+| `IFTYEDITS_URL_MAX_DURATION_S` | `0` | Longest link downloaded whole (0 = no limit) |
+| `IFTYEDITS_HIGHLIGHTS_ABOVE_S` | `3600` | Above this length only the best parts of a link are downloaded |
+| `IFTYEDITS_HIGHLIGHT_PARTS` / `_PART_S` | `16` / `150` | Fewest parts taken from a long video, and their length in seconds |
+| `IFTYEDITS_HIGHLIGHT_PARTS_MAX` | `48` | Most parts taken (8 per hour of video up to this) |
+| `IFTYEDITS_URL_MAX_STREAM_S` | `0` | Longest video accepted for best-parts download (0 = no limit) |
+| `IFTYEDITS_TRASH_DIR` | `~/.Trash` | Where deleted videos and Shorts are moved |
+| `IFTYEDITS_URL_DOWNLOAD_TIMEOUT_S` | `43200` | Safety stop for one download that hangs |
+| `IFTYEDITS_URL_MAX_FILESIZE_MB` | `0` | Largest single download in MB (0 = no limit) |
 | `IFTYEDITS_AI_PROVIDER` | `ollama` | `ollama`, `claude` or `hybrid` (Settings can override) |
 | `ANTHROPIC_API_KEY` | empty | Claude API key; hidden, never stored in the database |
-| `IFTYEDITS_CLAUDE_MODEL` | `claude-sonnet-5-5` | Claude model id |
+| `IFTYEDITS_CLAUDE_MODEL` | `claude-opus-5-5` | Claude model id |
+| `IFTYEDITS_CHANNEL_PROFILE` | the IftyEdits Shorts description | What the channel is about, for AI picks and upload text |
+| `IFTYEDITS_METADATA_LANGUAGE` | `English` | Language of AI-written upload text |
 | `IFTYEDITS_ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Claude API address |
-| `IFTYEDITS_CLAUDE_TIMEOUT_S` / `IFTYEDITS_AI_MAX_RETRIES` | `120` / `2` | Claude time limit and bounded retries |
-| `IFTYEDITS_AI_MAX_OUTPUT_TOKENS` | `2048` | Largest reply requested per call |
+| `IFTYEDITS_CLAUDE_TIMEOUT_S` / `IFTYEDITS_AI_MAX_RETRIES` | `300` / `2` | Claude time limit and bounded retries |
+| `IFTYEDITS_AI_MAX_OUTPUT_TOKENS` | `16000` | Largest reply requested per call, including the model's thinking |
 | `IFTYEDITS_AI_MONTHLY_BUDGET_USD` / `_TOKEN_LIMIT` | `0` | Monthly Claude limits (0 = none) |
 | `IFTYEDITS_AI_BUDGET_HARD` | `false` | Block Claude calls at the limit instead of only warning |
 | `IFTYEDITS_CLAUDE_PRICE_INPUT_PER_MTOK` / `_OUTPUT_` | empty | USD per million tokens, needed for USD limits and cost estimates |
 | `IFTYEDITS_LLM_MODEL` | empty | Model name for AI writing and review; empty turns AI off |
 | `IFTYEDITS_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible endpoint (default local Ollama) |
-| `IFTYEDITS_LLM_API_KEY` | empty | Optional bearer key, never shown or logged |
+| `IFTYEDITS_LLM_API_KEY` | empty | Optional bearer key (needed for Gemini), never shown or logged |
+| `IFTYEDITS_LLM_FALLBACK_MODELS` | empty | Comma-separated models asked in order when `IFTYEDITS_LLM_MODEL` is out of its daily limit, rate limited or busy |
 | `IFTYEDITS_LLM_TIMEOUT_S` | `180` | Per-request time limit |
 | `IFTYEDITS_LLM_MAX_TRANSCRIPT_CHARS` | `12000` | Transcript characters sent per request |
+| `IFTYEDITS_IMAGE_API_KEY` | empty | Gemini key with billing, used only for paid thumbnail pictures; empty turns them off. Never shown or logged |
+| `IFTYEDITS_IMAGE_MODEL` | `gemini-nano-banana-2.1` | Image model asked for paid thumbnails |
+| `IFTYEDITS_IMAGE_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | Image service address (https, or this computer) |
+| `IFTYEDITS_IMAGE_TIMEOUT_S` | `180` | Time limit for one picture |
 
 ## Optional YouTube upload (Phase 7)
 
-Connect a YouTube account in Settings (optional) and upload a confirmed Short as **Private or
-Unlisted** after typing an explicit approval of the exact details. The studio never publishes or
-schedules. Manual export remains available. Setup, limits and security: [docs/YOUTUBE.md](docs/YOUTUBE.md).
+Connect a YouTube account in Settings (optional) and upload a Short as **Private, Unlisted or Public**:
+one screen on the **Upload** page ending in one **Approve and upload** button, or the longer
+Upload package checklist with a typed approval. Both show the exact details first. The Upload page
+takes your own thumbnail or makes one (free design, or a paid Gemini picture) and sends it. The
+studio never schedules, and Public is used only when you choose it. Manual export remains available. Setup, limits and security: [docs/YOUTUBE.md](docs/YOUTUBE.md).
 Variables: `IFTYEDITS_YOUTUBE_CLIENT_SECRETS`, `IFTYEDITS_YOUTUBE_TOKEN_PATH`,
-`IFTYEDITS_YOUTUBE_CHUNK_MB`, `IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`.
+`IFTYEDITS_YOUTUBE_CHUNK_MB`, `IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`,
+`IFTYEDITS_YOUTUBE_CHANNEL_ID` (the only channel uploads may go to; empty allows the signed-in one).
+
+## Watching clips and scheduling
+
+Gemini can watch an exported Short and write its upload text (`IFTYEDITS_VIDEO_API_KEY` and
+`IFTYEDITS_VIDEO_MODELS` are optional; the Gemini writing key and models are used otherwise). The
+**Schedule** page uploads several approved Shorts as private with a time at which YouTube makes
+them public. Details are in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+
+## TikTok
+
+**Upload → TikTok** prepares one Short for posting by hand: the video file, a caption built from the
+title, description and hashtags, and a link to TikTok's upload page. The studio does not sign in to
+TikTok or post there. Variable: `IFTYEDITS_TIKTOK_HANDLE` (your `@name`, shown on that view).
+
+## Analytics (Phase 8) and What to Clip
+
+Optional and read only. **Analytics → Reach** charts the channel's daily views, traffic sources,
+viewers and search words, and judges from traffic sources whether YouTube is showing the videos.
+**Best upload time** compares the early views of your own uploads and names no time without enough
+videos. **What to Clip** ranks recent popular YouTube videos and creators for a topic; YouTube
+offers no search-volume figures. The **Videos** tab (or `iftyedits analytics`) follows uploaded Shorts,
+fetches views, likes and comments when you ask, adds watch time and retention if you grant the
+extra Analytics permission (including where viewers came from), and compares editing choices
+with their sample sizes. It never changes anything on YouTube or in ranking. Tested against a
+local stub only. Setup:
+[docs/YOUTUBE.md](docs/YOUTUBE.md). Variable for local testing: `IFTYEDITS_YOUTUBE_ANALYTICS_BASE`.
 
 ## Upload preparation (Phase 6)
 

@@ -42,7 +42,7 @@ STATUS_TONES = {
 READY_MEANING = (
     "“Ready for upload” means you completed this checklist and confirmed it. It does not "
     "mean the clip is cleared for reuse, copyright-safe, monetizable or compliant with "
-    "YouTube's policies. The studio never uploads or publishes anything."
+    "YouTube's policies. Confirming it never uploads or publishes anything."
 )
 
 # Checklist keys the user ticks (stored). Each is paired with a label for the UI.

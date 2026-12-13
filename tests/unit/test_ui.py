@@ -136,7 +136,7 @@ def test_import_page_rejects_data_directory(app_env: None, settings: Settings) -
     path_input(app).set_value(str(settings.data_dir))
     scan_button(app).click()
     app.run()
-    assert any("data directory" in e.value for e in app.error)
+    assert any("data directory" in e.value for e in app.toast)
 
 
 def test_import_page_reports_missing_path(app_env: None, tmp_path: Path) -> None:
@@ -144,7 +144,7 @@ def test_import_page_reports_missing_path(app_env: None, tmp_path: Path) -> None
     path_input(app).set_value(str(tmp_path / "missing.mp4"))
     scan_button(app).click()
     app.run()
-    assert any("not found" in e.value for e in app.error)
+    assert any("not found" in e.value for e in app.toast)
 
 
 def test_library_marks_duplicate_imports(

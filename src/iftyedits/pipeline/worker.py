@@ -13,11 +13,12 @@ import socket
 import sqlite3
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from iftyedits.adapters.faces import load_face_detector
 from iftyedits.adapters.faster_whisper import FasterWhisperTranscriber
 from iftyedits.adapters.ffmpeg import FFmpeg
 from iftyedits.adapters.ffprobe import FFprobe
@@ -25,13 +26,16 @@ from iftyedits.adapters.model_store import build_model_store
 from iftyedits.adapters.scenes import FFmpegSceneDetector
 from iftyedits.adapters.ytdlp import YtDlpDownloader
 from iftyedits.config import Settings
+from iftyedits.core.clip_models import ClipCandidate
 from iftyedits.core.errors import (
     IftyEditsError,
     ImportRecordError,
     JobCancelledError,
     JobOwnershipError,
 )
+from iftyedits.core.highlights import heat_at
 from iftyedits.core.models import ALL_STAGES, Artifact, Job, Stage
+from iftyedits.core.moments import Limits
 from iftyedits.core.protocols import (
     CancelToken,
     MediaProber,
@@ -51,18 +55,25 @@ from iftyedits.pipeline.jobs import (
     RENDER_SHORT,
     TRANSCRIBE_VIDEO,
     UPLOAD_YOUTUBE,
+    WATCH_CLIP,
     JobQueue,
 )
+from iftyedits.services import highlights
+from iftyedits.services.ai_clips import ClipRanker, SceneChooser, load_picks
 from iftyedits.services.clip_analysis import ClipAnalysisService
 from iftyedits.services.ingest import IngestService, build_vault
 from iftyedits.services.media_prep import MediaPrepService, clean_partials
 from iftyedits.services.production import (
+    HOT,
     ProductionOptions,
     ProductionService,
     Stages,
+    scene_ranges,
 )
-from iftyedits.services.shorts import ShortService
+from iftyedits.services.publishing import build_publishing_service
+from iftyedits.services.shorts import ShortService, subtitle_writer
 from iftyedits.services.transcription import TranscriptionService, options_from_settings
+from iftyedits.services.translation import LocalTranslator
 from iftyedits.services.url_ingest import UrlIngestService
 from iftyedits.storage.clips import ClipRepository
 from iftyedits.storage.db import open_database
@@ -104,6 +115,7 @@ def default_transcriber(settings: Settings) -> SpeechTranscriber:
 
 def default_downloader(settings: Settings) -> SourceDownloader:
     return YtDlpDownloader(
+        ffprobe_path=settings.ffprobe_path,
         ffmpeg_path=settings.ffmpeg_path,
         timeout_s=settings.url_download_timeout_s,
         max_filesize_mb=settings.url_max_filesize_mb,
@@ -113,6 +125,49 @@ def default_downloader(settings: Settings) -> SourceDownloader:
 def default_model_store(settings: Settings) -> SpeechModelStore:
     """Speech models under ``IFTYEDITS_MODELS_DIR``, never inside the originals vault."""
     return build_model_store(settings)
+
+
+class _LinkMoments:
+    """Asked-for moments of a link, through the worker's download service.
+
+    The service is only created when a link really is involved.
+    """
+
+    def __init__(self, service: Callable[[], UrlIngestService]) -> None:
+        self._service = service
+
+    def fetch(
+        self,
+        url: str,
+        include: Sequence[tuple[float, float]],
+        progress: Callable[[float, str], None],
+        cancel: CancelToken | None,
+    ) -> int:
+        """Download the video (or reuse it), asking for these stretches of a long one."""
+        return (
+            self._service()
+            .fetch(url, progress=progress, cancel=_event(cancel), include=include)
+            .video.id
+        )
+
+    def locate(self, url: str, start_s: float, end_s: float) -> tuple[int, float, float] | None:
+        """Where this moment of the source video is stored, if it is."""
+        return self._service().locate(url, start_s, end_s)
+
+    def section(
+        self,
+        url: str,
+        start_s: float,
+        end_s: float,
+        progress: Callable[[float, str], None],
+        cancel: CancelToken | None,
+    ) -> None:
+        """Download only the stretch around this moment."""
+        self._service().fetch_section(url, start_s, end_s, progress=progress, cancel=_event(cancel))
+
+
+def _event(cancel: CancelToken | None) -> threading.Event | None:
+    return cancel if isinstance(cancel, threading.Event) else None
 
 
 @dataclass(slots=True)
@@ -161,6 +216,8 @@ class Worker:
         self._clips: ClipAnalysisService | None = None
         self._shorts: ShortService | None = None
         self._url_ingest: UrlIngestService | None = None
+        self._pause: Callable[[float], None] | None = None
+        """Waits while the AI service is rate limiting; set while a production runs."""
         self.downloader_factory = downloader_factory
         self.ingest = IngestService(
             settings, VideoRepository(self.conn), self.prober, build_vault(settings)
@@ -238,6 +295,9 @@ class Worker:
                 self.queue,
                 self.prober,
                 lambda: self.export_transcoder_factory(settings),
+                load_face_detector(settings),
+                LocalTranslator(settings),
+                subtitle_writer(settings, self.conn),
             )
         return self._shorts
 
@@ -338,6 +398,8 @@ class Worker:
             return self._produce(job, progress)
         if job.kind == UPLOAD_YOUTUBE:
             return self._upload_youtube(job, progress)
+        if job.kind == WATCH_CLIP:
+            return self._watch_clip(job, progress)
         raise IftyEditsError(f"Unknown job kind: {job.kind}")
 
     def _import(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:
@@ -527,8 +589,86 @@ class Worker:
                 cancel=cancel,
             )
 
+        def joins(video_id: int) -> list[float]:
+            video = VideoRepository(self.conn).get(video_id)
+            return highlights.joins(self.settings, video.sha256) if video else []
+
+        publishing = build_publishing_service(self.settings, self.conn)
+        model = publishing.model
+
+        def rank(video_id: int, found: list[ClipCandidate]) -> dict[str, int]:
+            video = VideoRepository(self.conn).get(video_id)
+            if model is None or video is None:
+                return {}
+            link = VideoUrlRepository(self.conn).for_video(video_id)
+            transcripts = TranscriptRepository(self.conn)
+            transcript = transcripts.current(video_id)
+            segments = transcripts.segments(transcript.id) if transcript else []
+            hot = {key for key, level in heat(video_id, found).items() if level >= HOT}
+            picks = ClipRanker(self.settings, model, self._pause).rank(
+                video.sha256,
+                link.title if link else video.original_filename,
+                found,
+                segments,
+                hot,
+            )
+            return {key: pick.score for key, pick in picks.items()}
+
+        def heat(video_id: int, found: list[ClipCandidate]) -> dict[str, float]:
+            video = VideoRepository(self.conn).get(video_id)
+            rows = highlights.load_heat(self.settings, video.sha256) if video else []
+            if not rows:
+                return {}
+            return {c.key: heat_at(rows, c.effective_start_s, c.effective_end_s) for c in found}
+
+        def titles(video_id: int) -> dict[str, str]:
+            video = VideoRepository(self.conn).get(video_id)
+            if video is None:
+                return {}
+            picks = load_picks(self.settings, video.sha256)
+            return {key: pick.title for key, pick in picks.items() if pick.title}
+
+        def bounds(
+            video_id: int, chosen: list[ClipCandidate], max_length_s: float
+        ) -> dict[str, tuple[float, float]]:
+            video = VideoRepository(self.conn).get(video_id)
+            transcripts = TranscriptRepository(self.conn)
+            transcript = transcripts.current(video_id)
+            if video is None or video.duration_s is None or transcript is None:
+                return {}
+            link = VideoUrlRepository(self.conn).for_video(video_id)
+            return scene_ranges(
+                chosen,
+                transcripts.segments(transcript.id),
+                Limits(
+                    video.duration_s,
+                    max_length_s,
+                    tuple(highlights.joins(self.settings, video.sha256)),
+                ),
+                SceneChooser(model, self._pause) if model else None,
+                link.title if link else video.original_filename,
+            )
+
+        def describe(project_id: int) -> None:
+            if model is not None and publishing.metadata(project_id) is None:
+                result = publishing.generate_metadata(project_id)
+                if not result.ok and "rate limit" in result.message.lower() and self._pause:
+                    self._pause(60.0)
+                    result = publishing.generate_metadata(project_id)
+                if not result.ok:
+                    logger.warning("Upload text not written: %s", result.message)
+
         return ProductionService(
-            Stages(fetch, prepare, transcribe, analyze), self.shorts(), ClipRepository(self.conn)
+            Stages(fetch, prepare, transcribe, analyze),
+            self.shorts(),
+            ClipRepository(self.conn),
+            rank=rank if model is not None else None,
+            heat=heat,
+            moments=_LinkMoments(self.url_ingest),
+            joins=joins,
+            describe=describe,
+            bounds=bounds,
+            titles=titles,
         )
 
     def _produce(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:
@@ -541,6 +681,12 @@ class Worker:
             if message:
                 progress.message = message
 
+        def pause(seconds: float) -> None:
+            progress.message = "The AI service is busy; waiting to ask again"
+            if progress.cancel.wait(seconds):
+                raise JobCancelledError("Production cancelled; finished Shorts were kept")
+
+        self._pause = pause
         report = self.production().run(
             url=str(url) if url else None,
             video_id=job.video_id,
@@ -565,6 +711,20 @@ class Worker:
 
         report = self.shorts().run_render(render_id, progress=on_progress, cancel=progress.cancel)
         return report.as_result(), report.summary()
+
+    def _watch_clip(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:
+        project_id = job.payload.get("project_id")
+        if not isinstance(project_id, int):
+            raise IftyEditsError("Watching job has no project_id")
+        from iftyedits.services.video_watch import build_video_watch_service
+
+        def on_progress(fraction: float, message: str) -> None:
+            progress.fraction = fraction
+            progress.message = message
+
+        service = build_video_watch_service(self.settings, self.conn)
+        seen = service.watch(project_id, progress=on_progress, cancel=progress.cancel)
+        return {"project_id": project_id, "summary": seen}, "Gemini watched the clip"
 
     def _upload_youtube(self, job: Job, progress: _Progress) -> tuple[dict[str, Any], str]:
         upload_id = job.payload.get("upload_id")

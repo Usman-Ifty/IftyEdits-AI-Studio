@@ -179,7 +179,7 @@ def test_failed_job_is_shown_with_retry_hint(
     assert queue.claim("w") is not None
     queue.fail(job_id, "Speech recognition failed: RuntimeError: boom", worker_id="w")
     app = _run("transcripts.py")
-    assert any("boom" in e.value for e in app.error)
+    assert any("boom" in e.value for e in app.toast)
     assert any("press Transcribe to retry" in c.value for c in app.caption)
     assert not _button(app, "Transcribe").disabled
 

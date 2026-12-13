@@ -176,7 +176,7 @@ def test_library_shows_stage_errors(
     record = repo.start_stage(video.id, Stage.PROXY, params_hash="p", params={})
     repo.finish_stage(record.id, StageStatus.FAILED, error="ffmpeg failed (exit 1): bad data")
     app = _run("library.py")
-    assert any("proxy: ffmpeg failed (exit 1): bad data" in e.value for e in app.error)
+    assert any("proxy: ffmpeg failed (exit 1): bad data" in e.value for e in app.toast)
 
 
 def test_library_cancel_button_for_active_job(
@@ -221,7 +221,7 @@ def test_jobs_page_cancels_running_job_and_lists_errors(
     assert not app.exception
     assert any("Cancellation of job" in i.value for i in app.info)
     assert queue.cancel_requested(running)
-    assert any("audio: ffmpeg failed" in e.value for e in app.error)
+    assert any("audio: ffmpeg failed" in e.value for e in app.caption)
 
     app = _run("jobs.py")
     assert any("waiting for the worker to stop" in c.value for c in app.caption)

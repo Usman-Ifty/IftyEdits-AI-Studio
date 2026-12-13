@@ -45,7 +45,7 @@ def test_url_form_requires_the_permission_box(app_env: None, db_conn: sqlite3.Co
     app = _run("import_videos.py")
     _url_form(app, "https://youtu.be/dQw4w9WgXcQ", allowed=False)
     _submit(app, "Produce Shorts")
-    assert any("permission" in e.value for e in app.error)
+    assert any("permission" in e.value for e in app.toast)
     assert JobQueue(db_conn).list_recent() == []
 
 
@@ -53,7 +53,7 @@ def test_url_form_rejects_non_video_links(app_env: None, db_conn: sqlite3.Connec
     app = _run("import_videos.py")
     _url_form(app, "https://example.com/watch?v=abc", allowed=True)
     _submit(app, "Produce Shorts")
-    assert app.error
+    assert app.toast
     assert JobQueue(db_conn).list_recent() == []
 
 
