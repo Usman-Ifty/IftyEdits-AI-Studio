@@ -6,8 +6,13 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { text = "Proprietary" }
 dependencies = [
+    "faster-whisper>=1.2.1",
+    "numpy>=2.5.5",
+    "onnxruntime>=1.20",
+    "pillow>=13.0.0",
     "pydantic-settings>=2.16.3",
     "streamlit>=1.67.0",
+    "yt-dlp>=2025.1.1",
 ]
 
 [project.scripts]
@@ -71,6 +76,14 @@ plugins = ["pydantic.mypy"]
 explicit_package_bases = true
 warn_unreachable = true
 
+[[tool.mypy.overrides]]
+# faster-whisper and CTranslate2 type information is not relied on (adapter and scripts only).
+module = [
+  "faster_whisper", "faster_whisper.*", "ctranslate2", "ctranslate2.*",
+  "onnxruntime",  # ships no type information; used by the face adapter only
+]
+ignore_missing_imports = true
+
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
 minversion = "8.0"
@@ -84,4 +97,5 @@ addopts = ["-ra", "--strict-markers", "--strict-config"]
 markers = [
     "ffmpeg: needs the ffmpeg/ffprobe binaries",
     "slow: slow test, skipped with -m 'not slow'",
+    "model: runs a real speech model; opt-in with IFTYEDITS_RUN_MODEL_TESTS=1",
 ]

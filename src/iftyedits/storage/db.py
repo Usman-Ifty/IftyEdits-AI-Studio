@@ -30,6 +30,14 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def open_read_only(path: Path) -> sqlite3.Connection:
+    """Open an existing database for reading: no writes and no migrations."""
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=10.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
 def open_database(path: Path) -> sqlite3.Connection:
     """Connect and apply pending migrations."""
     conn = connect(path)
@@ -80,6 +88,8 @@ def migrate(conn: sqlite3.Connection) -> int:
         except sqlite3.Error as exc:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
-            raise RuntimeError(f"Migration {name} failed: {exc}") from exc
+            # the app and the worker open the database together: the other one may have won
+            if schema_version(conn) < number:
+                raise RuntimeError(f"Migration {name} failed: {exc}") from exc
         current = number
     return current

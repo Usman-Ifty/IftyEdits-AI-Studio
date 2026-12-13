@@ -6,6 +6,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,10 +22,20 @@ FAKE_VIDEO = b"FAKEVIDEO"
 FAKE_AUDIO = b"FAKEAUDIO"
 
 
+@pytest.fixture(autouse=True)
+def _never_the_real_trash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IFTYEDITS_TRASH_DIR", str(tmp_path / "trash"))
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     """Settings rooted in a temporary directory."""
-    s = Settings(data_dir=tmp_path / "data", models_dir=tmp_path / "models", min_free_bytes=0)
+    s = Settings(
+        data_dir=tmp_path / "data",
+        models_dir=tmp_path / "models",
+        trash_dir=tmp_path / "trash",
+        min_free_bytes=0,
+    )
     for directory in (s.originals_dir, *s.output_roots):
         directory.mkdir(parents=True)
     return s
@@ -102,3 +113,13 @@ def prober() -> FakeProber:
 def ingest(settings: Settings, db_conn: sqlite3.Connection, prober: FakeProber) -> IngestService:
     """Ingest service wired to temporary storage and the fake prober."""
     return IngestService(settings, VideoRepository(db_conn), prober, build_vault(settings))
+
+
+def path_input(app: Any) -> Any:
+    """The local-file path box on the Import page."""
+    return next(t for t in app.text_input if t.label == "File or folder path")
+
+
+def scan_button(app: Any) -> Any:
+    """The Scan button on the Import page."""
+    return next(b for b in app.button if b.label == "Scan")

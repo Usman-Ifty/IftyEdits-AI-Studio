@@ -138,6 +138,14 @@ The application should be useful end-to-end. A beautiful interface with nonfunct
 - Re-running a completed stage reuses valid cached output.
 - Integration tests verify source preservation.
 
+### Phase 1B plan changes (2026-11-20)
+- Contact sheets (1B.4) are deferred to Phase 3C (editor and preview), where a strip of
+  frames is useful for trimming. Phase 1B produces one representative thumbnail per video.
+- HDR sources are converted to SDR without tone mapping; the installed FFmpeg lacks
+  `zscale`. Revisit if HDR footage becomes common (see D14).
+- Automatic retries (1B.1) apply to jobs interrupted by a worker crash or shutdown. Failed
+  stages are retried by queuing the video again; valid outputs from earlier runs are reused.
+
 ---
 
 # Phase 1C — Transcription
@@ -174,6 +182,19 @@ The application should be useful end-to-end. A beautiful interface with nonfunct
 - Model failures and missing models are clearly explained.
 - Benchmark results are documented.
 
+### Phase 1C plan changes (2026-11-21)
+- faster-whisper is the only engine (D15). The MLX comparison (1C.2) was not run: mlx-whisper
+  needs PyTorch, and the available bandwidth on 2026-11-21 made a second framework and second
+  set of weights impractical. It stays a follow-up, run in a throwaway environment so the
+  project lock does not change.
+- The benchmark covers the models that could be downloaded during the phase; larger models are
+  listed in D16 as not measured. `scripts/benchmark_transcription.py` reproduces it.
+- Model sizes are shown from a pinned catalog (sizes and SHA-256 from the Hugging Face API);
+  downloads are explicit jobs that check free space and verify files (D18).
+- Run state (progress, errors, cancellation, retries) is tracked on the job; only finished
+  transcripts are stored (D17). A failed transcription is retried by starting it again.
+- Overlapping speech is stored as overlapping segments; there is no speaker separation.
+
 ---
 
 # Phase 2A — Content Signals
@@ -203,6 +224,16 @@ The application should be useful end-to-end. A beautiful interface with nonfunct
 - Combine transcript, scene, audio and visual signals on a common timeline.
 - Make timestamps inspectable.
 - Show confidence and signal source.
+
+### Phase 2A implementation status (2026-11-22)
+
+Implemented: transcript signals (question and answer, story, hook, insight, motivation,
+emotional and humorous wording, surprise, topic shifts, rapid exchange, pauses, speech
+density), audio loudness peaks and silence from the prepared WAV, and FFmpeg scene changes
+from the proxy (D20). Every signal records its source (transcript, audio or video), time
+span, strength and reliability. Wording cues are English only; other languages are marked
+"not assessed". **Deferred:** face detection (2A.3, OpenCV/YuNet) and speaker separation.
+The application never claims to have analysed faces or speakers (the details panel says so).
 
 ### Phase 2A acceptance criteria
 - Signals are persisted and reproducible.
@@ -245,6 +276,15 @@ These are suggestions, not hard-coded assumptions about every source.
 - Validate timestamps against the actual source duration.
 - Handle hallucinated quotes and inaccurate summaries.
 
+### Phase 2B implementation status (2026-11-22)
+
+Implemented: sentence-aligned candidates grown from signals, topic blocks and thought starts,
+with scene-snapped boundaries, duplicate merging and hook, context and payoff spans.
+Categories are listed in `core/scoring.py` (`CATEGORY_LABELS`). The user can favorite or
+reject a suggestion (Clips page and CLI). **Deferred:** optional language-model assistance
+(2B.3), in-app preview (needs the playback of Phase 3C) and a screen to adjust boundaries
+(the database already stores `adjusted_start_s` and `adjusted_end_s` for it).
+
 ### Phase 2B acceptance criteria
 - Candidate clips are generated from actual source timestamps.
 - Each candidate includes a transcript excerpt and explanation.
@@ -278,6 +318,13 @@ Requirements:
 - Keep the scoring algorithm deterministic and testable.
 - Add baseline fixtures to detect regressions.
 
+### Phase 2C implementation status (2026-11-22)
+
+Implemented: deterministic, versioned scoring (`SCORING_VERSION` 1) with 12 weighted
+components, penalties and an evidence-quality confidence; greedy overlap-aware ranking;
+feedback (favorite, reject, per-type bias) that changes the next ranking. Scores are
+recommendations, not predictions. Fixture-based regression tests cover scoring.
+
 ### Phase 2C acceptance criteria
 - Candidates have explainable component scores.
 - Ranking is stable for identical inputs.
@@ -286,6 +333,12 @@ Requirements:
 - UI explains why clips rank highly.
 
 ---
+
+> **Status (2026-11-22):** Phases 3A-3C were delivered together as one slice; see D24 and
+> PROGRESS.md. Not built: transitions, contact sheets.
+>
+> **Update (2026-11-27):** face detection (2A.3) and face-guided cropping (3A) are implemented
+> (D36). Speaker tracking and split-screen layouts are not built.
 
 # Phase 3A — Vertical Reframing
 
@@ -362,6 +415,19 @@ Requirements:
 
 ---
 
+# Phase 4A — Link ingestion and one-click production (implemented 2026-11-22)
+
+YouTube link ingestion (yt-dlp), `produce_video` job (fetch, prepare, transcribe, analyse,
+frame, caption, render, verify), detail-based auto-framing, two more caption presets, the
+redesigned dark interface, Getting started page and Exports page. Not done: face tracking,
+emphasis words, scoring changes. See D25.
+
+# Phase 4B — Clip quality, moving crop, caption emphasis (implemented 2026-11-22)
+
+Scoring v3 (density), selection policy and review mode, time-varying crop, caption emphasis and
+presets, candidate cards, onboarding tracker, job retry. See D26 and `docs/PROGRESS.md`. Face
+detection remains out of scope until a model can be verified offline.
+
 # Phase 4 — SEO and Publishing Metadata
 
 **Goal:** Generate useful YouTube metadata for each selected Short.
@@ -418,6 +484,10 @@ Requirements:
 - Source files remain unchanged.
 - Output is stored in the configured export directory.
 
+**Status (2026-11-27): IN PROGRESS.** Single, one-click and favourites batch export are built
+and tested locally (D38). Jobs are cancelled one at a time on Processing Queue. Open: review
+and merge.
+
 ---
 
 # Phase 6 — Safety, Rights and Policy Review
@@ -471,6 +541,8 @@ Require a human review and explicit approval before a clip can enter the publish
 - Provide a manual export workflow if OAuth is not configured.
 
 ### Phase 7 acceptance criteria
+
+_Status (2026-11-22): implemented and tested against a stub of Google's APIs; not yet verified against the real YouTube API. See docs/YOUTUBE.md._
 - OAuth is optional.
 - Tokens are protected.
 - User sees the exact upload details before approval.
@@ -501,6 +573,11 @@ Require a human review and explicit approval before a clip can enter the publish
 - Recommendations explain their basis.
 - No automatic publishing or destructive optimization occurs.
 
+**Status (2026-11-27): IN PROGRESS.** Built and tested against a local stub: optional consent,
+snapshots, linking to Shorts, comparisons with sample sizes (D37) and traffic sources (D38).
+Open: verification against real Google, and ranking tuning from performance data (needs enough
+published videos).
+
 ---
 
 # Phase 9 — Product Quality and Release Readiness
@@ -520,6 +597,9 @@ Require a human review and explicit approval before a clip can enter the publish
 - Add packaging/distribution only after local workflows are stable.
 - Document licensing implications of FFmpeg and model dependencies.
 - Create a release checklist.
+- Mandatory: run permitted real media (podcast, sports, slides, noisy, non-English) through the
+  pipeline and record the quality review in `docs/PHASE_4C_AUDIT.md`. Entertainment quality and
+  multilingual real-world performance are not yet validated.
 
 ### Phase 9 acceptance criteria
 - A new checkout can be installed using documented steps.
@@ -528,6 +608,7 @@ Require a human review and explicit approval before a clip can enter the publish
 - Known limitations are documented.
 - No critical placeholder controls remain.
 - Release process is reproducible.
+- Real-media validation (see Phase 9 tasks) is done and recorded.
 
 ---
 
@@ -567,3 +648,25 @@ For every phase, record:
 - Next recommended task.
 
 Never mark a phase COMPLETE until all its acceptance criteria are verified.
+
+
+# Phase 5 (UI) — UI/UX modernization (implemented 2026-11-22, awaiting owner review)
+
+Not to be confused with the older "Phase 5 — Export and batch" above, whose single-Short export
+and one-click production already shipped in Phases 3C and 4. Acceptance: eight-section sidebar
+with every earlier page still reachable; journey tracker; dashboard, gallery and queue counts
+from real data; Settings and Guides & Help; no horizontal overflow at 390 px; all gates green.
+Implemented and verified except the limits listed in PROGRESS.md.
+
+# Phase 4C — Production QA (accepted 2026-11-22 with a documented real-media gap)
+
+See [PHASE_4C_AUDIT.md](PHASE_4C_AUDIT.md). Gap: validation on permitted real podcast, sports,
+slides, noisy and multilingual media is a mandatory Phase 9 pre-release item. Fast sideways action is a known framing limit.
+
+
+# Phase 6 — Metadata, safety review, rights and upload readiness (implemented 2026-11-22, awaiting owner review)
+
+6A metadata engine, 6B upload package, 6C advisory content review, 6D rights center, 6E readiness
+gate, 6F interface inside the Clip Editor and Finished Shorts, 6G persistence and tests, 6H docs:
+all implemented and verified except the limits in PROGRESS.md and docs/PUBLISHING.md. No upload,
+scheduling or publishing exists; YouTube upload stays out of scope until it is separately approved.
