@@ -4,6 +4,10 @@ An honest checklist. "Tested" means automated tests with mocks or generated data
 has been run against real footage, a real Ollama model, a real YouTube channel or real
 analytics: see `docs/REAL_VALIDATION_RUNBOOK.md` for the commands to run on your Mac.
 
+## Critical fixes (see `docs/CRITICAL_FIXES_REPORT.md`)
+
+Cancelled renders no longer hang in Preparing; rights expiry is judged against today; approval needs saved audio and picture checks; the planner runs in its own thread; worker health and errors are saved and shown; the queue day follows a configured time zone; boosts use views per day; CI audits dependencies. All tested with mocks only.
+
 ## Built and tested
 
 | Area | What exists | Evidence |
@@ -34,10 +38,12 @@ analytics: see `docs/REAL_VALIDATION_RUNBOOK.md` for the commands to run on your
   earlier. Only the automatic queue refuses unverified sources.
 - **Settings** apply after restarting the app and worker.
 - **Thumbnail and playlist upload**: not built or verified.
-- The planner uses UTC dates for "today".
+- "Today" follows `IFTYEDITS_TIMEZONE` (default UTC; set it in Settings, applies after restart) for the queue, the Daily page, the upload limit, rights expiry and the analytics tracker. An unknown name falls back to UTC and the Daily and Settings pages say so. Report windows in `core/reach.py` use their own fixed zone.
+- Audio and picture checks are saved per export and shared by the Daily and Upload pages. Upload refuses an export that has no saved checks (a new export needs new checks). They measure; they do not replace watching and listening.
+- The launch agent (`iftyedits service`) is only generated and unit-tested here. Loading it and restarting after a crash are not verified until you try it on the Mac.
 
 ## Needs your Mac, footage or Google sign-in
 
-1. `uv run iftyedits worker` must be running for the queue to prepare anything.
+1. `uv run iftyedits worker` (or the launch agent from `iftyedits service install`, then `launchctl load`) must be running for the queue to prepare anything. `iftyedits ui` stops its own worker when it closes.
 2. Real clips, Ollama benchmark, private upload and analytics refresh: `docs/REAL_VALIDATION_RUNBOOK.md`.
 3. Keep `IFTYEDITS_YOUTUBE_PRIVATE_ONLY=true` for every test upload.
