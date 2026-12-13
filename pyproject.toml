@@ -5,7 +5,12 @@ description = "IftyEdits AI Studio: local-first AI Shorts production for Apple S
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { text = "Proprietary" }
-dependencies = []
+dependencies = [
+    "faster-whisper>=1.2.1",
+    "opencv-python-headless>=4.10,<5",
+    "pillow>=13.0.0",
+    "streamlit>=1.68.0",
+]
 
 [dependency-groups]
 dev = [

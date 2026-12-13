@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +22,7 @@ class Settings:
     data_dir: Path
     models_dir: Path
     log_level: str = "INFO"
+    hf_token: str | None = field(default=None, repr=False)
 
     @property
     def originals_dir(self) -> Path:
@@ -61,6 +62,7 @@ class Settings:
             data_dir=_resolve(env.get("IFTYEDITS_DATA_DIR", "data"), base_dir),
             models_dir=_resolve(env.get("IFTYEDITS_MODELS_DIR", "models"), base_dir),
             log_level=level,
+            hf_token=env.get("IFTYEDITS_HF_TOKEN") or None,
         )
 
 

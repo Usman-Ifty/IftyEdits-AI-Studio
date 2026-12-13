@@ -17,3 +17,15 @@ class MediaIntegrityError(IftyEditsError):
 
 class InvalidSourceError(IftyEditsError):
     """A source path is missing, not a regular file or otherwise unusable."""
+
+
+class MediaToolError(IftyEditsError):
+    """An external media tool (ffmpeg/ffprobe) failed or returned unusable output."""
+
+
+class ProviderUnavailableError(IftyEditsError):
+    """An optional external provider (for example an LLM API) has no usable credentials."""
+
+
+class PipelineCancelledError(IftyEditsError):
+    """The user cancelled a running pipeline between stages."""
