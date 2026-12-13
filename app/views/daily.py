@@ -14,6 +14,7 @@ from iftyedits.core.errors import IftyEditsError
 from iftyedits.pipeline.jobs import JobQueue
 from iftyedits.services.daily_queue import DailyConfig, DailyQueueService
 from iftyedits.services.shorts import build_short_service
+from iftyedits.storage.daily import EventRepository
 from iftyedits.storage.db import open_database
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import KIND_EXPORT, ShortRender, ShortRepository
@@ -34,6 +35,8 @@ with closing(open_database(settings.db_path)) as conn:
     service = DailyQueueService(conn)
     config = service.config()
     today = service.repo.on_date(datetime.now(UTC).date().isoformat())
+    health = service.health()
+    events = EventRepository(conn).recent(8, "daily-queue")
     recent = service.repo.recent(30)
     workers = JobQueue(conn).live_workers()
     boosts = service.boosts()
@@ -44,7 +47,12 @@ with closing(open_database(settings.db_path)) as conn:
         if found:
             latest[i.id] = found[0]
 
-st.caption(show.worker_note(workers))
+for line in show.health_lines(health, workers):
+    st.caption(line)
+if events:
+    with st.expander(f"Recent problems ({len(events)})", expanded=bool(health["last_error"])):
+        for e in events:
+            st.write(f"{e.created_at}: {e.message}")
 if settings.youtube_private_only:
     st.info("Private-only mode is on: uploads from the Upload page can only be private.")
 
@@ -73,10 +81,12 @@ if st.button(
     try:
         with st.spinner("Choosing clips..."), closing(open_database(settings.db_path)) as conn:
             report = DailyQueueService(conn, build_short_service(settings, conn)).tick()
-        st.success(
-            f"Proposed {len(report.proposed)}; skipped {report.skipped_rights} "
-            "unverified source(s)."
-        )
+        if report.proposed:
+            st.success(f"Proposed {len(report.proposed)} Short(s).")
+        for note in report.notes:
+            st.info(note)
+        for _vid, reason in report.skipped:
+            st.warning(f"A source was skipped: {reason}")
         for error in report.errors:
             st.warning(error)
     except IftyEditsError as exc:
@@ -124,7 +134,7 @@ for item in today:
                 st.rerun()
             if again.button("Retry", key=f"d-re-{item.id}", disabled=item.status != dq.FAILED):
                 with closing(open_database(settings.db_path)) as conn:
-                    DailyQueueService(conn).retry(item.id)
+                    DailyQueueService(conn, build_short_service(settings, conn)).retry(item.id)
                 st.rerun()
         except IftyEditsError as exc:
             notify.error(exc)

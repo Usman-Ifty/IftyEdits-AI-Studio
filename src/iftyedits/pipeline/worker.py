@@ -12,7 +12,6 @@ import os
 import socket
 import sqlite3
 import threading
-import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -62,7 +61,7 @@ from iftyedits.pipeline.jobs import (
 from iftyedits.services import highlights
 from iftyedits.services.ai_clips import ClipRanker, SceneChooser, load_picks
 from iftyedits.services.clip_analysis import ClipAnalysisService
-from iftyedits.services.daily_queue import DailyQueueService
+from iftyedits.services.daily_queue import DailyQueueService, TickReport
 from iftyedits.services.ingest import IngestService, build_vault
 from iftyedits.services.media_prep import MediaPrepService, clean_partials
 from iftyedits.services.production import (
@@ -289,26 +288,30 @@ class Worker:
     def shorts(self) -> ShortService:
         """Short render service, created on first use (FFmpeg is only started per render)."""
         if self._shorts is None:
-            settings = self.settings
-            self._shorts = ShortService(
-                settings,
-                VideoRepository(self.conn),
-                TranscriptRepository(self.conn),
-                ClipRepository(self.conn),
-                ShortRepository(self.conn),
-                self.queue,
-                self.prober,
-                lambda: self.export_transcoder_factory(settings),
-                load_face_detector(settings),
-                LocalTranslator(settings),
-                subtitle_writer(settings, self.conn),
-            )
+            self._shorts = self._build_shorts(self.conn, self.queue)
         return self._shorts
+
+    def _build_shorts(self, conn: sqlite3.Connection, queue: JobQueue) -> ShortService:
+        settings = self.settings
+        return ShortService(
+            settings,
+            VideoRepository(conn),
+            TranscriptRepository(conn),
+            ClipRepository(conn),
+            ShortRepository(conn),
+            queue,
+            self.prober,
+            lambda: self.export_transcoder_factory(settings),
+            load_face_detector(settings),
+            LocalTranslator(settings),
+            subtitle_writer(settings, conn),
+        )
 
     def run(self, stop: threading.Event | None = None, *, once: bool = False) -> int:
         """Process jobs until ``stop`` is set (or the queue is empty with ``once``)."""
         stop = stop or threading.Event()
         processed = 0
+        planner = threading.Thread()
         self.queue.register_worker(self.worker_id, os.getpid())
         try:
             self.ingest.vault.clean_staging()
@@ -323,11 +326,14 @@ class Worker:
             if stale_renders:
                 logger.warning("Marked %d interrupted Short render(s) as failed", stale_renders)
             self.models.clean_staging()
-            last_daily = float("-inf")
+            planner = threading.Thread(
+                target=self._planner_loop, args=(stop, once), name="daily-planner", daemon=True
+            )
+            if not once:
+                planner.start()
+            else:
+                self.daily_tick()
             while not stop.is_set():
-                if time.monotonic() - last_daily >= self.daily_interval_s:
-                    last_daily = time.monotonic()
-                    self.daily_tick()
                 if self.process_one():
                     processed += 1
                     continue
@@ -336,19 +342,43 @@ class Worker:
                 self.queue.touch_worker(self.worker_id)
                 stop.wait(self.poll_interval_s)
         finally:
+            stop.set()  # lets the planner thread finish before the connections close
+            if planner.is_alive():
+                planner.join(timeout=30)
             self.queue.remove_worker(self.worker_id)
         return processed
 
-    def daily_tick(self) -> None:
-        """Follow and plan the daily queue. A failure is logged and never stops the worker."""
+    def _planner_loop(self, stop: threading.Event, once: bool) -> None:
+        """Plan and follow the daily queue on its own connection, even while a long job runs.
+
+        A render that takes minutes must not stop the queue from being followed, so this runs in
+        its own thread with its own SQLite connection and renderer. It never raises.
+        """
+        conn: sqlite3.Connection | None = None
         try:
-            service = DailyQueueService(self.conn)
-            if service.config().enabled or service.repo.with_status("proposed"):
-                service.shorts = self.shorts()  # built only when the queue has work to do
-            report = service.tick()
+            conn = open_database(self.settings.db_path)
+            queue = JobQueue(conn)
+            shorts: ShortService | None = None
+            while not stop.is_set():
+                try:
+                    service = DailyQueueService(conn)
+                    if service.config().enabled or service.repo.with_status("proposed"):
+                        shorts = shorts or self._build_shorts(conn, queue)
+                        service.shorts = shorts
+                    self._log_report(service.tick())
+                except Exception:
+                    logger.exception("Daily queue tick failed")
+                if once:
+                    break
+                stop.wait(self.daily_interval_s)
         except Exception:
-            logger.exception("Daily queue tick failed")
-            return
+            logger.exception("The daily planner could not start")
+        finally:
+            if conn is not None:
+                conn.close()
+
+    @staticmethod
+    def _log_report(report: TickReport) -> None:
         if report.proposed or report.ready or report.failed:
             logger.info(
                 "Daily queue: %d proposed, %d ready, %d failed",
@@ -358,6 +388,18 @@ class Worker:
             )
         for error in report.errors:
             logger.warning("Daily queue: %s", error)
+
+    def daily_tick(self) -> None:
+        """Run one planner pass on the worker's own connection (used once at start and by tests)."""
+        try:
+            service = DailyQueueService(self.conn)
+            if service.config().enabled or service.repo.with_status("proposed"):
+                service.shorts = self.shorts()  # built only when the queue has work to do
+            report = service.tick()
+        except Exception:
+            logger.exception("Daily queue tick failed")
+            return
+        self._log_report(report)
 
     def process_one(self) -> bool:
         """Claim and run one job. Returns False if the queue was empty."""

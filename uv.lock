@@ -7,6 +7,9 @@ resolution-markers = [
     "sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+constraints = [{ name = "filelock", specifier = ">=4.3.0" }]
+
 [[package]]
 name = "altair"
 version = "6.3.0"

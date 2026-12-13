@@ -162,3 +162,45 @@ class SettingsRepository:
         """Every saved setting."""
         rows = self.conn.execute("SELECT key, value FROM app_settings").fetchall()
         return {r["key"]: r["value"] for r in rows}
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """One persistent background message."""
+
+    id: int
+    source: str
+    level: str
+    message: str
+    created_at: str
+
+
+class EventRepository:
+    """A small persistent log of background problems, shown on the pages."""
+
+    KEEP = 200
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def add(self, source: str, level: str, message: str) -> None:
+        """Record a message and trim the log."""
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO system_events (source, level, message, created_at) VALUES (?,?,?,?)",
+                (source, level, message[:1000], utc_now()),
+            )
+            self.conn.execute(
+                "DELETE FROM system_events WHERE id <= "
+                "(SELECT id FROM system_events ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                (self.KEEP,),
+            )
+
+    def recent(self, limit: int = 20, source: str = "") -> list[Event]:
+        """Newest first."""
+        rows = self.conn.execute(
+            "SELECT id, source, level, message, created_at FROM system_events "
+            "WHERE ? = '' OR source = ? ORDER BY id DESC LIMIT ?",
+            (source, source, limit),
+        ).fetchall()
+        return [Event(**{k: r[k] for k in r.keys()}) for r in rows]  # noqa: SIM118

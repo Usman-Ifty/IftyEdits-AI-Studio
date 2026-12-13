@@ -112,3 +112,24 @@ def test_settings_page_saves_a_valid_change_to_env_and_refuses_an_invalid_one(
     next(b for b in app.button if b.label == "Save settings").click().run()
     assert any("Not saved" in t.value for t in app.toast)
     assert "=900" not in (home / ".env").read_text(encoding="utf-8")
+
+
+def test_daily_page_keeps_worker_problems_visible_without_a_toast(
+    seeded: int,  # noqa: F811
+) -> None:
+    from contextlib import closing
+
+    from iftyedits.config import Settings
+    from iftyedits.services.daily_queue import EVENT_SOURCE, LAST_ERROR_KEY
+    from iftyedits.storage.daily import EventRepository, SettingsRepository
+    from iftyedits.storage.db import open_database
+
+    with closing(open_database(Settings.from_env().db_path)) as conn:
+        EventRepository(conn).add(EVENT_SOURCE, "error", "The renderer crashed")
+        SettingsRepository(conn).set(LAST_ERROR_KEY, "2026-12-14T09:00:00 The renderer crashed")
+    app = _page("daily.py").run()
+    assert not app.exception
+    assert any(
+        "Last problem: 2026-12-14T09:00:00 The renderer crashed" in c.value for c in app.caption
+    )
+    assert any("Recent problems" in e.label for e in app.expander)

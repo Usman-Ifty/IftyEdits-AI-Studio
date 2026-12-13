@@ -27,8 +27,24 @@ def worker_note(workers: list[str]) -> str:
         )
     return (
         "No background worker is running, so nothing is prepared until you start one with "
-        "`uv run iftyedits worker`. The page can stay closed once it runs."
+        "`uv run iftyedits worker` (the app's own `iftyedits ui` stops it when the app closes). "
+        "Once `iftyedits worker` runs on its own, the page can stay closed."
     )
+
+
+def health_lines(health: dict[str, str], workers: list[str]) -> list[str]:
+    """What the worker last did, in plain words. Never claims more than was recorded."""
+    lines = [worker_note(workers)]
+    tick = health.get("last_tick", "")
+    ok = health.get("last_success", "")
+    lines.append(
+        f"Last check: {tick}. Last clean run: {ok or 'never'}."
+        if tick
+        else "The queue has never run on this computer yet."
+    )
+    if health.get("last_error"):
+        lines.append(f"Last problem: {health['last_error']}")
+    return lines
 
 
 def item_rows(items: list[QueueItem]) -> list[dict[str, str]]:

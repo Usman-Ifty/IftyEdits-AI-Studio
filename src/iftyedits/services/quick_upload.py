@@ -127,6 +127,8 @@ class QuickUploadService:
         """The saved rights record and what in it stops an upload."""
         rights = self.publishing.rights(video_id)
         problems = rt.validate_rights(rights)
+        if expired := rt.expiry_problem(rights):
+            problems.append(f"{expired} {RIGHTS_PAGE}")
         if rights.status == rt.RESTRICTED:
             problems.append(f"The source is marked restricted or not cleared {RIGHTS_PAGE}.")
         if not rights.source_identified:

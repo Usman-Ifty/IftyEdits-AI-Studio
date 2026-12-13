@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from types import SimpleNamespace
 
 import pytest
 
+from iftyedits.config import Settings
 from iftyedits.core import daily as dq
 from iftyedits.core import rights as rt
 from iftyedits.core.errors import IftyEditsError
@@ -242,10 +243,230 @@ def test_worker_daily_tick_is_harmless_when_off_and_never_raises(settings) -> No
 
 
 def test_performance_boost_needs_enough_real_results_and_is_capped() -> None:
-    assert dq.performance_boost([("story", 100), ("story", 90)]) == {}
-    mixed = [("story", 1000)] * 3 + [("tip", 10)] * 3 + [("rare", 5000)]
+    assert dq.performance_boost([("story", 100.0), ("story", 90.0)]) == {}
+    mixed = [("story", 1000.0)] * 3 + [("tip", 10.0)] * 3 + [("rare", 5000.0)]
     boost = dq.performance_boost(mixed)
     assert "rare" not in boost  # one video moves nothing
     assert boost["story"] > 0 > boost["tip"]
     assert all(abs(v) <= dq.MAX_BOOST for v in boost.values())
-    assert dq.performance_boost([("a", 0)] * 5) == {}
+    assert dq.performance_boost([("a", 0.0)] * 5) == {}
+
+
+def render_of(service: DailyQueueService, item_id: int) -> int:
+    item = service.repo.get(item_id)
+    assert item is not None and item.render_id is not None
+    return item.render_id
+
+
+def test_cancelled_render_is_not_left_preparing_and_can_be_retried(
+    service: DailyQueueService, db_conn: sqlite3.Connection, analysed: Video
+) -> None:
+    clear(db_conn, analysed)
+    item_id = service.tick(NOW).proposed[0]
+    render_id = render_of(service, item_id)
+    ShortRepository(db_conn).mark_failed(render_id, "stopped by the owner", cancelled=True)
+    report = service.tick(NOW)
+    item = service.repo.get(item_id)
+    assert item is not None and item.status == dq.FAILED
+    assert item.error == dq.CANCELLED_NOTE and item_id in report.failed
+    assert service.tick(NOW).failed == []  # settled: not reported again and again
+    retried = service.retry(item_id)
+    assert retried.status == dq.PROPOSED and retried.render_id != render_id
+    service.tick(NOW)
+    again = service.repo.get(item_id)
+    assert again is not None and again.status == dq.PROPOSED  # new render is running, not failed
+
+
+def test_unknown_render_state_fails_instead_of_hanging() -> None:
+    assert dq.next_status(0, "cancelled") == (dq.FAILED, 0)
+    assert dq.next_status(0, "mystery") == (dq.FAILED, 0)
+    assert dq.next_status(0, "running") == (dq.PROPOSED, 0)
+    assert dq.next_status(0, "succeeded") == (dq.READY, 0)
+
+
+@pytest.mark.parametrize(
+    ("expires", "today", "blocked"),
+    [
+        ("2026-12-10", date(2026, 12, 14), True),  # expired before today
+        ("2026-12-14", date(2026, 12, 14), False),  # the last valid day
+        ("2026-12-20", date(2026, 12, 14), False),
+        ("not-a-date", date(2026, 12, 14), True),
+    ],
+)
+def test_rights_expiry_is_judged_against_today_not_the_review_date(
+    expires: str, today: date, blocked: bool
+) -> None:
+    rights = rt.Rights(
+        status=rt.PERMISSION,
+        user_confirmed=True,
+        reviewed_on="2026-01-01",  # an old review must not make an expired permission pass
+        evidence="signed email",
+        expires_on=expires,
+    )
+    assert bool(dq.rights_problem(rights, today)) is blocked
+    assert bool(rt.cleared_problem(rights, today)) is blocked
+
+
+def test_expired_permission_is_not_proposed_and_blocks_approval(
+    service: DailyQueueService, db_conn: sqlite3.Connection, analysed: Video
+) -> None:
+    expired = rt.Rights(
+        status=rt.PERMISSION,
+        user_confirmed=True,
+        reviewed_on="2026-01-01",
+        evidence="email",
+        expires_on="2026-06-01",
+    )
+    clear(db_conn, analysed, expired)
+    report = service.tick(NOW)
+    assert report.proposed == [] and report.skipped_rights == 1
+    assert "expired" in report.skipped[0][1]
+    assert any(
+        "expired" in n or "skipped" in n.lower() for n in [*report.notes, report.skipped[0][1]]
+    )
+
+
+def test_plan_now_explains_why_nothing_was_proposed(
+    db_conn: sqlite3.Connection, analysed: Video
+) -> None:
+    off = DailyQueueService(db_conn, FakeShorts(db_conn))  # type: ignore[arg-type]
+    assert "switched off" in off.tick(NOW).notes[0]
+    svc = DailyQueueService(db_conn, FakeShorts(db_conn))  # type: ignore[arg-type]
+    svc.save_config(DailyConfig(True, 1, 0.0))
+    skipped = svc.tick(NOW)  # rights never recorded
+    assert skipped.skipped and "No source could be used" in skipped.notes[0]
+    clear(db_conn, analysed)
+    svc.save_config(DailyConfig(True, 1, 100.0))
+    assert "minimum score of 100" in svc.tick(NOW).notes[0]
+    svc.save_config(DailyConfig(True, 1, 0.0))
+    assert svc.tick(NOW).proposed
+    assert "already met" in svc.tick(NOW).notes[0]
+
+
+def test_video_age_does_not_decide_the_performance_boost() -> None:
+    as_of = datetime(2026, 12, 14, tzinfo=UTC)
+    old = (datetime(2026, 6, 1, tzinfo=UTC)).isoformat()
+    new = (datetime(2026, 12, 7, tzinfo=UTC)).isoformat()
+    # 5,000 views over six months is slower than 700 views in a week.
+    slow_old = dq.views_per_day(5000, old, as_of)
+    fast_new = dq.views_per_day(700, new, as_of)
+    assert slow_old is not None and fast_new is not None and fast_new > slow_old
+    assert dq.views_per_day(900, as_of.isoformat(), as_of) is None  # too young to rate
+    assert dq.views_per_day(900, "garbage", as_of) is None
+    boost = dq.performance_boost([("a", fast_new)] * 3 + [("b", slow_old)] * 3)
+    assert boost["a"] > 0 > boost["b"]
+
+
+def test_health_markers_record_the_last_run_and_errors(
+    service: DailyQueueService, db_conn: sqlite3.Connection, analysed: Video
+) -> None:
+    assert service.health() == {"last_tick": "", "last_success": "", "last_error": ""}
+    clear(db_conn, analysed)
+    service.tick(NOW)
+    health = service.health()
+    assert health["last_tick"] and health["last_success"] and not health["last_error"]
+
+
+def test_events_are_trimmed_and_persistent(db_conn: sqlite3.Connection) -> None:
+    from iftyedits.storage.daily import EventRepository
+
+    events = EventRepository(db_conn)
+    for n in range(EventRepository.KEEP + 20):
+        events.add("daily-queue", "error", f"problem {n}")
+    kept = events.recent(1000)
+    assert len(kept) == EventRepository.KEEP and kept[0].message.endswith(
+        str(EventRepository.KEEP + 19)
+    )
+
+
+def test_worker_planner_thread_runs_without_the_ui_and_records_its_heartbeat(
+    settings: Settings,
+) -> None:
+    import threading
+    import time
+
+    from iftyedits.pipeline.worker import Worker
+    from iftyedits.storage.db import open_database
+
+    stop = threading.Event()
+
+    def run_worker() -> None:
+        worker = Worker(settings, daily_interval_s=0.05, poll_interval_s=0.05)
+        try:
+            worker.run(stop)
+        finally:
+            worker.close()
+
+    runner = threading.Thread(target=run_worker)
+    reader = open_database(settings.db_path)
+    try:
+        runner.start()
+        deadline = time.monotonic() + 15
+        health = DailyQueueService(reader).health()
+        while time.monotonic() < deadline and not health["last_success"]:
+            time.sleep(0.05)
+            health = DailyQueueService(reader).health()
+        assert health["last_tick"] and health["last_success"] and not health["last_error"]
+    finally:
+        stop.set()
+        runner.join(timeout=30)
+        reader.close()
+    assert not runner.is_alive()
+
+
+def test_launchd_plist_is_valid_and_keeps_the_worker_alive(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import plistlib
+    from pathlib import Path
+
+    from iftyedits.core import launchd
+
+    data = plistlib.loads(launchd.plist_bytes(python=Path("/venv/bin/python"), home=tmp_path))
+    assert data["Label"] == launchd.LABEL and data["RunAtLoad"] and data["KeepAlive"]
+    assert data["ProgramArguments"][-2:] == ["iftyedits.cli", "worker"]
+    assert data["EnvironmentVariables"]["IFTYEDITS_HOME"] == str(tmp_path)
+    with pytest.raises(ValueError, match="unsafe"):
+        launchd.plist_bytes(python=Path("/p"), home=tmp_path, label="../x")
+    assert launchd.agent_path(user_home=tmp_path).name == "com.iftyedits.worker.plist"
+
+
+@pytest.mark.parametrize(
+    ("render_status", "expect_status", "expect_error"),
+    [
+        ("succeeded", dq.READY, ""),
+        ("failed", dq.PROPOSED, "boom"),  # first failure: retried, not final
+        ("cancelled", dq.FAILED, dq.CANCELLED_NOTE),
+        ("unknown", dq.FAILED, "unexpected state"),
+    ],
+)
+def test_every_render_state_ends_in_a_sensible_queue_state(
+    service: DailyQueueService,
+    db_conn: sqlite3.Connection,
+    analysed: Video,
+    render_status: str,
+    expect_status: str,
+    expect_error: str,
+) -> None:
+    clear(db_conn, analysed)
+    item_id = service.tick(NOW).proposed[0]
+    render_id = render_of(service, item_id)
+    db_conn.execute("PRAGMA ignore_check_constraints = ON")
+    db_conn.execute(
+        "UPDATE short_renders SET status = ?, error = 'boom' WHERE id = ?",
+        (render_status, render_id),
+    )
+    service.tick(NOW)
+    item = service.repo.get(item_id)
+    assert item is not None and item.status == expect_status
+    assert expect_error in item.error
+
+
+def test_launchd_agent_can_find_homebrew_tools(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import plistlib
+    from pathlib import Path
+
+    from iftyedits.core import launchd
+
+    env = plistlib.loads(launchd.plist_bytes(python=Path("/p/python"), home=tmp_path))[
+        "EnvironmentVariables"
+    ]
+    assert "/opt/homebrew/bin" in env["PATH"].split(":")

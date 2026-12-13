@@ -170,6 +170,8 @@ def test_every_missing_answer_blocks_the_upload(
         (replace(NAMED, status=rt.CREATIVE_COMMONS), "evidence"),
         (rt.Rights(status=rt.ORIGINAL), "Name the source"),
         (replace(NAMED, attribution_required="yes"), "Credit is required"),
+        (replace(NAMED, expires_on="2020-01-31"), "expired on 2020-01-31"),
+        (replace(NAMED, expires_on="2026-13-45"), "not a valid date"),
     ],
 )
 def test_a_problem_in_the_saved_rights_still_blocks(

@@ -6,6 +6,7 @@ import argparse
 import http.client
 import logging
 import os
+import platform
 import signal
 import socket
 import sqlite3
@@ -967,6 +968,33 @@ def cmd_ui(settings: Settings, args: argparse.Namespace) -> int:
         _stop_child(worker, 30)
 
 
+def cmd_service(settings: Settings, args: argparse.Namespace) -> int:
+    """Print, write or remove the launchd agent that keeps the worker running (macOS)."""
+    from iftyedits.core import launchd
+
+    path = launchd.agent_path()
+    if args.action == "uninstall":
+        if not path.is_file():
+            print(f"Nothing to remove: {path} does not exist.")
+            return EXIT_OK
+        path.unlink()
+        print(f"Removed {path}. If it is loaded, run: launchctl unload {path}")
+        return EXIT_OK
+    data = launchd.plist_bytes(python=Path(sys.executable), home=project_home())
+    if args.action == "print":
+        sys.stdout.write(data.decode("utf-8"))
+        return EXIT_OK
+    if platform.system() != "Darwin":
+        print("The launch agent is for macOS; use 'iftyedits service print' to see it.")
+        return EXIT_USAGE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    (project_home() / "data" / "logs").mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    print(f"Wrote {path}.")
+    print(f"It is not running yet. Start it with: launchctl load {path}")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Argument parser for all commands."""
     parser = argparse.ArgumentParser(prog="iftyedits", description="IftyEdits AI Studio")
@@ -1025,6 +1053,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("labels", help="JSON file of labelled spans")
     p.add_argument("--top", type=int, default=3, help="how many top clips per video to judge")
     p.set_defaults(func=cmd_eval_clips)
+
+    p = sub.add_parser(
+        "service", help="print, write or remove the macOS launch agent for the worker"
+    )
+    p.add_argument("action", choices=["print", "install", "uninstall"])
+    p.set_defaults(func=cmd_service)
 
     p = sub.add_parser("worker", help="run the background job worker")
     p.add_argument("--once", action="store_true", help="exit when the queue is empty")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 
 from iftyedits.core import rights as rt
 
@@ -45,9 +46,9 @@ def clamp_per_day(value: int) -> int:
     return max(1, min(MAX_PER_DAY, value))
 
 
-def rights_problem(rights: rt.Rights | None) -> str:
+def rights_problem(rights: rt.Rights | None, today: date | None = None) -> str:
     """Why a source may not be used automatically (empty when it is cleared)."""
-    return rt.cleared_problem(rights)
+    return rt.cleared_problem(rights, today)
 
 
 def room_left(open_today: int, per_day: int) -> int:
@@ -75,13 +76,24 @@ def choose(
     return chosen
 
 
+CANCELLED_NOTE = "The export was cancelled. Press Retry to render it again."
+
+
 def next_status(attempts: int, render_status: str) -> tuple[str, int]:
-    """Status and attempts after looking at the render: success, still going, or failed."""
+    """Status and attempts after looking at the render.
+
+    Success makes the item ready; queued or running changes nothing; a failure retries until
+    ``MAX_ATTEMPTS``. A cancelled render was stopped on purpose, so it is not retried behind the
+    owner's back: the item fails at once with a note, and Retry starts over. An unknown render
+    state also fails the item instead of leaving it waiting for something that cannot happen.
+    """
     if render_status == "succeeded":
         return READY, attempts
+    if render_status in ("queued", "running"):
+        return PROPOSED, attempts
     if render_status == "failed":
         return (FAILED, attempts + 1) if attempts + 1 >= MAX_ATTEMPTS else (PROPOSED, attempts + 1)
-    return PROPOSED, attempts
+    return FAILED, attempts
 
 
 MIN_PER_CATEGORY = 3
@@ -90,21 +102,22 @@ MAX_BOOST = 8.0
 """The most points a category's own results can add or remove."""
 
 
-def _median(values: Sequence[int]) -> float:
+def _median(values: Sequence[float]) -> float:
     ordered = sorted(values)
     mid = len(ordered) // 2
     return float(ordered[mid]) if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
 
 
-def performance_boost(results: Sequence[tuple[str, int]]) -> dict[str, float]:
+def performance_boost(results: Sequence[tuple[str, float]]) -> dict[str, float]:
     """Score adjustment per clip category from how your own published Shorts performed.
 
-    ``results`` holds ``(category, views)`` for videos whose views were actually read. A
+    ``results`` holds ``(category, views per day)`` for videos whose views were actually read
+    (see :func:`views_per_day`, which removes the advantage of simply being older). A
     category needs ``MIN_PER_CATEGORY`` of them and so does the rest of your Shorts it is
     compared with: a better median earns up to ``MAX_BOOST`` points, a worse one loses as many.
     Small samples move nothing, so one lucky video cannot steer the queue.
     """
-    groups: dict[str, list[int]] = {}
+    groups: dict[str, list[float]] = {}
     for category, count in results:
         groups.setdefault(category, []).append(count)
     boost: dict[str, float] = {}
@@ -118,3 +131,24 @@ def performance_boost(results: Sequence[tuple[str, int]]) -> dict[str, float]:
         ratio = _median(own) / baseline
         boost[category] = round(max(-MAX_BOOST, min(MAX_BOOST, (ratio - 1.0) * MAX_BOOST)), 2)
     return boost
+
+
+MIN_AGE_DAYS = 2.0
+"""A Short must be this old before its views say anything about the clip type."""
+
+
+def views_per_day(views: int, published_at: str, as_of: datetime) -> float | None:
+    """Average views per day since publishing, or None if the date is unusable or too recent.
+
+    Lifetime views grow with age, so older Shorts would always look better. Comparing per-day
+    rates removes that bias; Shorts younger than ``MIN_AGE_DAYS`` are left out because their
+    first hours say little.
+    """
+    try:
+        published = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=UTC)
+    age = (as_of - published).total_seconds() / 86400
+    return None if age < MIN_AGE_DAYS else views / age
