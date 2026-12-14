@@ -244,6 +244,7 @@ def test_config_is_clamped_and_damaged_values_fall_back(db_conn: sqlite3.Connect
     assert svc.config().per_day == dq.DEFAULT_PER_DAY
 
 
+@pytest.mark.ffmpeg  # builds the worker's real ffprobe, absent in the no-FFmpeg CI job
 def test_worker_daily_tick_is_harmless_when_off_and_never_raises(settings) -> None:  # type: ignore[no-untyped-def]
     from iftyedits.pipeline.worker import Worker
 
@@ -516,6 +517,7 @@ def test_events_are_trimmed_and_persistent(db_conn: sqlite3.Connection) -> None:
     )
 
 
+@pytest.mark.ffmpeg  # builds the worker's real ffprobe, absent in the no-FFmpeg CI job
 def test_worker_planner_thread_runs_without_the_ui_and_records_its_heartbeat(
     settings: Settings,
 ) -> None:
