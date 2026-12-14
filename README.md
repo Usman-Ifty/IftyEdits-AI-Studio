@@ -57,6 +57,54 @@ uv run streamlit run app/Home.py
 
 `.streamlit/config.toml` binds Streamlit to `127.0.0.1` and disables usage statistics.
 
+### One-command startup (no Terminal juggling)
+
+From any directory, the scripts locate the project themselves and use the existing `uv`
+environment. They never run `uv sync` unless `.venv` is missing (or you pass `--sync`).
+
+```bash
+./start.sh      # start in the background, wait until healthy, print the URL
+./stop.sh       # stop the instance start.sh / the LaunchAgent started
+./restart.sh    # stop, then start
+```
+
+- **First time:** do the Setup steps above once (`uv sync`, `cp .env.example .env`), then `./start.sh`.
+- **Already running?** `start.sh` detects a healthy dashboard on the port and starts nothing.
+  A port held by some other program is reported as an error and left alone.
+- **Safe stop:** `stop.sh` signals only the process recorded in `data/run/studio.pid`, and only if
+  its command line is `iftyedits ui`. It never kills anything just because it uses port 8501; a
+  dashboard started elsewhere (e.g. `IftyClips.command`) is left running and reported.
+- **Port:** `IFTYEDITS_PORT=8601 ./start.sh` (default 8501; always bound to `127.0.0.1`).
+- **Logs:** `tail -f data/logs/studio.log` (plain `./start.sh`) or
+  `scripts/launchagent.sh logs` (LaunchAgent).
+- After pulling new dependencies: `./start.sh --sync`.
+
+#### Start automatically at login (optional, macOS)
+
+Nothing is installed until you run `install`:
+
+```bash
+scripts/launchagent.sh print       # preview the plist, changes nothing
+scripts/launchagent.sh install     # write ~/Library/LaunchAgents/com.iftyedits.studio.plist and load it
+scripts/launchagent.sh status      # installed / loaded / healthy?
+scripts/launchagent.sh logs        # follow data/logs/studio.launchd.log
+scripts/launchagent.sh unload      # stop it for this login only
+scripts/launchagent.sh uninstall   # unload and delete the plist (disables auto start)
+```
+
+The agent runs as you, with absolute paths, starts at login and restarts only after a crash
+(non-zero exit, at most every 30 s). While it is loaded, `./stop.sh` unloads it first so the app
+does not come straight back. It is separate from the worker-only agent (`com.iftyedits.worker`) if
+you use that one; run only one of the two, since `ui` starts its own worker.
+
+#### Troubleshooting
+
+- *"port 8501 is in use by something that is not the IftyEdits dashboard"*: find it with
+  `lsof -nP -iTCP:8501 -sTCP:LISTEN`, close it yourself, or use another `IFTYEDITS_PORT`.
+- *Exited during startup*: the last log lines are printed; the full log is `data/logs/studio.log`.
+- *`uv` not found*: `brew install uv` (the scripts add `~/.local/bin` and Homebrew to `PATH`).
+- *Stale state*: `data/run/studio.pid` is validated on every run and removed if stale.
+
 ### Remote access
 
 `tailscale serve --bg 8501` gives the dashboard a private HTTPS address inside your Tailscale
