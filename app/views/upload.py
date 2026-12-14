@@ -18,6 +18,7 @@ from iftyedits.core import tiktok as tt
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.publishing import PublishingService
+from iftyedits.services.quality_review import QualityReviewService
 from iftyedits.services.quick_upload import CONFIRMATION, Choices, QuickUploadService
 from iftyedits.services.shorts import build_short_service
 from iftyedits.services.thumbnails import ThumbnailService, build_thumbnail_service
@@ -26,7 +27,7 @@ from iftyedits.storage.db import open_database
 from iftyedits.storage.originals import is_within
 from iftyedits.storage.shorts import KIND_EXPORT, ShortProject, ShortRepository
 from iftyedits.storage.thumbnails import thumbnail_path
-from iftyedits.ui import chrome, notify, theme, watch, youtube_panel
+from iftyedits.ui import audio_panel, chrome, notify, picture_panel, theme, watch, youtube_panel
 from iftyedits.ui.formatting import escape_markdown, human_size
 from iftyedits.ui.shorts import clock
 
@@ -457,6 +458,19 @@ with closing(open_database(settings.db_path)) as conn:
             st.video(str(path))
             st.caption("Filename")
             st.markdown(escape_markdown(path.name))
+            if render is not None:
+                checked = render
+                reviewer = QualityReviewService(youtube.conn, settings)
+                audio_panel.show(
+                    f"up-audio-{pid}-{checked.id}",
+                    load=lambda: reviewer.load_audio(checked.id),
+                    run=lambda: reviewer.run_audio(checked),
+                )
+                picture_panel.show(
+                    f"up-picture-{pid}-{checked.id}",
+                    load=lambda: reviewer.load_picture(checked.id),
+                    run=lambda: reviewer.run_picture(checked),
+                )
         else:
             st.warning("The exported video is missing. Export this Short again.")
         if outdated:
@@ -543,6 +557,7 @@ with closing(open_database(settings.db_path)) as conn:
                 key=f"up-again-{pid}-{render.id if render else 0}",
             )
 
+    qc_confirmed = youtube_panel.qc_checklist(f"up-qc-{pid}")
     choices = Choices(
         title=title,
         description=description,
@@ -553,6 +568,7 @@ with closing(open_database(settings.db_path)) as conn:
         visibility=visibility or "",
         upload_again=again,
         thumbnail=thumbnail,
+        qc_confirmed=qc_confirmed,
     )
     try:
         plan = service.plan(pid, choices, channel)
@@ -603,7 +619,7 @@ with closing(open_database(settings.db_path)) as conn:
         "Approve and upload",
         type="primary",
         icon=":material/cloud_upload:",
-        disabled=bool(plan.problems),
+        disabled=bool(plan.problems) or bool(rd.missing_qc(qc_confirmed)),
         key=f"up-approve-{pid}",
     ):
         try:

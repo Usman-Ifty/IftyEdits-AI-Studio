@@ -135,6 +135,8 @@ class Settings(BaseSettings):
     """Where the sign-in token is kept; default ``~/.config/iftyedits/youtube_token.json``."""
     youtube_channel_id: str = Field(default="", pattern=r"^(UC[A-Za-z0-9_-]{22})?$")
     """The only channel uploads may go to (empty = whichever channel is signed in)."""
+    youtube_private_only: bool = False
+    """Refuse every upload that is not Private or that carries a publish time (test safety)."""
     tiktok_handle: str = Field(default="", pattern=r"^(@[A-Za-z0-9_.]{2,24})?$")
     """Your TikTok name, such as ``@name``; shown on the Upload page so you post to it."""
     youtube_chunk_mb: int = Field(default=8, ge=1, le=64)
@@ -155,6 +157,15 @@ class Settings(BaseSettings):
     claude_price_input_per_mtok: float | None = Field(default=None, ge=0)
     claude_price_output_per_mtok: float | None = Field(default=None, ge=0)
     video_extensions: Annotated[tuple[str, ...], NoDecode] = DEFAULT_VIDEO_EXTENSIONS
+    timezone: str = "UTC"
+    """IANA zone (e.g. ``Asia/Karachi``) that decides when the daily queue's day starts."""
+
+    @field_validator("timezone")
+    @classmethod
+    def _tidy_timezone(cls, value: str) -> str:
+        # An unknown name must not stop the app from starting: days fall back to UTC and the
+        # pages show ``clock.timezone_problem``. Saving a bad name in Settings is still refused.
+        return value.strip() or "UTC"
 
     @field_validator("log_level", mode="before")
     @classmethod

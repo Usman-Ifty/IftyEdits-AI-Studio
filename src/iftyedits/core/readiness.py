@@ -8,6 +8,7 @@ clip is cleared, compliant or safe, and nothing here ever uploads anything.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from iftyedits.core import rights as rights_mod
@@ -57,6 +58,17 @@ USER_CHECKS: dict[str, str] = {
     "disclosures_considered": "I considered whether any disclosures apply",
     "preview_reviewed": "I watched the final exported video",
 }
+QC_CHECKS: dict[str, str] = {
+    "hook_makes_sense": "The opening hook makes sense and is not misleading",
+    "starts_naturally": "The clip starts at the beginning of a thought, not mid-sentence",
+    "context_sufficient": "A new viewer has enough context to follow it",
+    "captions_readable": "The captions are readable and sit inside the safe area",
+    "framing_correct": "The framing keeps the speaker's face and any on-screen text in view",
+    "audio_reviewed": "I listened to the audio with sound on",
+}
+"""Quality checks the owner ticks on the Upload page before each upload. Pressing Approve never
+stands for them: the studio refuses to queue an upload until every one is ticked."""
+
 AUDIENCES = {
     "": "Not chosen yet",
     "not_for_kids": "No, not made for kids",
@@ -361,3 +373,9 @@ def evaluate(f: Facts) -> Report:
     else:
         status = AWAITING
     return Report(status, tuple(items), tuple(blockers), tuple(caveats), revoked)
+
+
+def missing_qc(confirmed: Iterable[str]) -> list[str]:
+    """Labels of the quality checks that were not ticked."""
+    done = set(confirmed)
+    return [label for key, label in QC_CHECKS.items() if key not in done]

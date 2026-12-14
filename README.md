@@ -261,6 +261,7 @@ takes your own thumbnail or makes one (free design, or a paid Gemini picture) an
 studio never schedules, and Public is used only when you choose it. Manual export remains available. Setup, limits and security: [docs/YOUTUBE.md](docs/YOUTUBE.md).
 Variables: `IFTYEDITS_YOUTUBE_CLIENT_SECRETS`, `IFTYEDITS_YOUTUBE_TOKEN_PATH`,
 `IFTYEDITS_YOUTUBE_CHUNK_MB`, `IFTYEDITS_YOUTUBE_DAILY_UPLOAD_LIMIT`,
+`IFTYEDITS_YOUTUBE_PRIVATE_ONLY` (refuse anything but unscheduled Private uploads),
 `IFTYEDITS_YOUTUBE_CHANNEL_ID` (the only channel uploads may go to; empty allows the signed-in one).
 
 ## Watching clips and scheduling

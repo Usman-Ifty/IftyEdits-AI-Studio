@@ -35,6 +35,9 @@ packages = ["src/iftyedits"]
 
 [tool.uv]
 package = true
+# filelock is only a transitive dependency; keep it above the release that fixed its TOCTOU
+# symlink race (CVE-2025-68146 and follow-ups) so a fresh resolve can never pick an older one.
+constraint-dependencies = ["filelock>=4.3.0"]
 
 # ---------------------------------------------------------------- Ruff
 [tool.ruff]

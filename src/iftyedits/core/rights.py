@@ -8,6 +8,7 @@ heavy editing never counts as permission.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
+from datetime import UTC, date, datetime
 from typing import Any
 
 ORIGINAL = "original"
@@ -174,3 +175,39 @@ def hint_from_site(license_text: str | None) -> str:
         f"The site reported the license “{license_text}”. That is only a label on the page: "
         "check the original video and the license terms yourself before choosing a status."
     )
+
+
+def expiry_problem(rights: Rights, today: date | None = None) -> str:
+    """Why a recorded expiry date stops the source from being used (empty when it does not)."""
+    if not rights.expires_on:
+        return ""
+    try:
+        expiry = date.fromisoformat(rights.expires_on)
+    except ValueError:
+        return "The recorded expiry date is not a valid date (use 2027-01-31)."
+    if expiry < (today or datetime.now(UTC).date()):
+        return f"The recorded permission expired on {rights.expires_on}."
+    return ""
+
+
+def cleared_problem(rights: Rights | None, today: date | None = None) -> str:
+    """Why a source may not go into automatic production or an upload (empty when cleared).
+
+    Needs the owner's own confirmation of a status that claims the right to use the material,
+    plus the evidence that status requires. Unknown, requested, restricted and merely
+    Creative Commons / public domain records are never enough on their own: the owner first
+    verifies the licence and records it as a verified license with evidence. A recorded expiry
+    date is compared with ``today`` (default: today in UTC), so permission that has lapsed
+    since it was reviewed stops passing; the expiry day itself is still valid.
+    """
+    if rights is None:
+        return "No rights record: the source's ownership or permission is unknown."
+    if rights.status not in CLEARED:
+        return f"Rights status is “{rights.label}”, which is not cleared for automatic use."
+    if not (rights.user_confirmed and rights.reviewed_on):
+        return "The rights record has not been confirmed by you yet."
+    if rights.needs_evidence and not rights.evidence_recorded:
+        return "The rights record claims permission but holds no evidence."
+    if problem := expiry_problem(rights, today):
+        return problem
+    return ""

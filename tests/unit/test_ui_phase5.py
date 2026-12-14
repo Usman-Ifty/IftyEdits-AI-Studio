@@ -17,23 +17,30 @@ from tests.conftest import MakeMedia
 
 APP = Path(__file__).resolve().parents[2] / "app"
 SECTIONS = [
-    "Home",
-    "My Shorts",
-    "Upload",
-    "Schedule",
-    "Analytics",
-    "What to Clip",
-    "Settings",
-    "Dashboard",
+    "Today",
+    "Daily Queue",
+    "Discover",
     "Import",
     "My Videos",
     "Clip Editor",
+    "My Shorts",
     "Processing Queue",
+    "Upload",
+    "Schedule",
+    "Analytics",
+    "Dashboard",
+    "Settings",
     "Guides & Help",
 ]
 WRAPPERS = {
     "my_videos.py": {"library.py", "transcripts.py", "join.py"},
-    "analytics.py": {"analytics_reach.py", "analytics_timing.py", "analytics_videos.py"},
+    "analytics.py": {
+        "analytics_doctor.py",
+        "analytics_experiment.py",
+        "analytics_reach.py",
+        "analytics_timing.py",
+        "analytics_videos.py",
+    },
     "clip_editor.py": {"clips.py", "editor.py", "publish.py"},
 }
 

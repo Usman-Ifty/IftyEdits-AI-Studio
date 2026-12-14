@@ -145,6 +145,7 @@ def _card(
                 key=f"sc-cat-{pid}",
             )
             include = st.checkbox("I watched this video. Schedule it.", key=f"sc-in-{pid}")
+            qc_confirmed = youtube_panel.qc_checklist(f"sc-qc-{pid}")
         choices = Choices(
             title=title,
             description=description,
@@ -155,6 +156,7 @@ def _card(
             visibility="private",
             thumbnail=saved.get("thumbnail", ""),
             publish_at=sc.format_utc(moment),
+            qc_confirmed=qc_confirmed,
         )
         plan = service.plan(pid, choices, channel)
         details = plan.details
@@ -258,7 +260,7 @@ with closing(open_database(settings.db_path)) as conn:
             notify.error(exc)
 
     ticked = [c for c in cards if c[2]]
-    blocked = [c for c in ticked if c[4].problems]
+    blocked = [c for c in ticked if c[4].problems or rd.missing_qc(c[3].qc_confirmed)]
     st.markdown(CONFIRMATION)
     st.warning(youtube_panel.PUBLIC_WARNING)
     shown: dict[int, str] = st.session_state.get("sc-shown", {})

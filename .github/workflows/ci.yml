@@ -33,6 +33,11 @@ jobs:
         run: uv run mypy
       - name: Tests (no FFmpeg, no slow)
         run: uv run pytest -m "not ffmpeg and not slow"
+      - name: Dependency vulnerability audit
+        # Audits the exact locked runtime dependencies against the PyPI advisory database.
+        run: |
+          uv export --locked --no-dev --no-hashes --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 -r "$RUNNER_TEMP/requirements.txt" --no-deps --disable-pip
 
   integration:
     # FFmpeg from apt; Linux runners start faster than macOS and need no Homebrew.

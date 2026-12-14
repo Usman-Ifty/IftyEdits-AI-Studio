@@ -13,6 +13,7 @@ import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
 from iftyedits.config import Settings
+from iftyedits.core import readiness as rd
 from iftyedits.core import youtube as yt
 from iftyedits.core.errors import IftyEditsError
 from iftyedits.services.youtube_upload import YouTubeUploadService, build_youtube_service
@@ -336,6 +337,33 @@ def _progress(settings: Settings, record: UploadRecord) -> None:
         st.rerun()
 
 
+def qc_checklist(key_prefix: str) -> tuple[str, ...]:
+    """Tick boxes for the quality checks every upload needs. Returns the keys that are ticked."""
+    st.markdown("**Quality check: watch the exported video with sound, then tick each line**")
+    return tuple(
+        key for key, label in rd.QC_CHECKS.items() if st.checkbox(label, key=f"{key_prefix}-{key}")
+    )
+
+
+def _verification(record: UploadRecord) -> None:
+    """Show what YouTube itself reported after the upload, not what was sent."""
+    if record.status != yt.UPLOADED:
+        return
+    check = record.verification
+    if not check:
+        st.caption("Not checked with YouTube yet (uploaded before this check existed).")
+        return
+    problems = [str(p) for p in check.get("problems", [])]
+    if problems:
+        st.error("YouTube's own record differs from what you approved. " + " ".join(problems))
+    elif check.get("found"):
+        st.caption(
+            f"Checked with YouTube: reports {check.get('visibility') or 'unknown'}, upload "
+            f"{check.get('upload_status') or 'unknown'}, processing "
+            f"{check.get('processing_status') or 'not reported'}."
+        )
+
+
 def _outcome(settings: Settings, record: UploadRecord) -> None:
     cancelled = record.status == yt.FAILED and record.error_kind == yt.KIND_CANCELLED
     if cancelled:
@@ -361,6 +389,7 @@ def _outcome(settings: Settings, record: UploadRecord) -> None:
             if sent == "public"
             else f"Uploaded as {sent}. It is NOT public. {studio} to check and publish it."
         )
+    _verification(record)
     if record.thumbnail_note:
         if record.thumbnail_note.startswith("Thumbnail not"):
             st.warning(record.thumbnail_note)

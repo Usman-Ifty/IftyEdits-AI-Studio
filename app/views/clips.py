@@ -136,7 +136,7 @@ with closing(open_database(settings.db_path)) as conn:
     analyses = ClipRepository(conn).current_by_video()
 
 if not videos:
-    st.info("No videos imported yet. Open Import (Show all tools) to add some.")
+    st.info("No videos imported yet. Open Import under Create to add some.")
     chrome.halt()
 
 labels = {f"#{v.id}  {v.original_filename}": v for v in videos}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from contextlib import closing
 from pathlib import Path
 
@@ -133,3 +134,30 @@ def test_all_digit_key_prefix_is_a_key_not_a_rank(analysed: Video, cli_env: Sett
         found = cli._find_candidate(repo, analysed.id, "123456")
         assert found.id == first.id
         assert cli._find_candidate(repo, analysed.id, "2").rank == 2
+
+
+def test_eval_clips_scores_stored_suggestions_against_labelled_spans(
+    analysed: Video, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    labels = tmp_path / "labels.json"
+    labels.write_text(
+        json.dumps([{"video": str(analysed.id), "good_spans": [[0.0, 400.0]]}]), encoding="utf-8"
+    )
+    assert cli.main(["eval-clips", str(labels)]) == 0
+    out = capsys.readouterr().out
+    assert "hit rate        1.00" in out and "only the examples you labelled" in out
+
+
+def test_eval_clips_rejects_a_bad_file_and_unanalysed_videos(
+    cli_env: Settings, video: Video, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert cli.main(["eval-clips", str(bad)]) == cli.EXIT_USAGE
+    assert "cannot read the labels file" in capsys.readouterr().err
+    labels = tmp_path / "labels.json"
+    labels.write_text(
+        json.dumps([{"video": str(video.id), "good_spans": [[1, 2]]}]), encoding="utf-8"
+    )
+    assert cli.main(["eval-clips", str(labels)]) == cli.EXIT_USAGE
+    assert "no clip analysis" in capsys.readouterr().err

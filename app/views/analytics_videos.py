@@ -13,7 +13,7 @@ from iftyedits.services.analytics import AnalyticsService, build_analytics_servi
 from iftyedits.storage.db import open_database
 from iftyedits.storage.shorts import ShortRepository
 from iftyedits.ui import notify, theme
-from iftyedits.ui.analytics import comparison_rows, traffic_rows, video_rows
+from iftyedits.ui.analytics import audience_summary, comparison_rows, traffic_rows, video_rows
 
 settings = Settings.from_env()
 FLASH = "analytics-flash"
@@ -84,6 +84,12 @@ else:
     st.caption(
         "Views, likes and comments are lifetime totals at the time of the last refresh. Watch "
         "time and retention cover the window shown and arrive a few days late."
+    )
+    st.subheader("English vs Urdu / Hindi")
+    st.dataframe(audience_summary(videos), hide_index=True, width="stretch")
+    st.caption(
+        "Audience is read from each title's wording, not from who watched. YouTube's own "
+        "viewer-country and language reports are not read yet."
     )
     with_traffic = {f"{v.title or v.video_id} ({v.video_id})": v for v in videos if v.traffic}
     if with_traffic:

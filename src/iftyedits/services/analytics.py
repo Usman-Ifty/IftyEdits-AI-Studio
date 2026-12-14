@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from iftyedits.config import Settings
+from iftyedits.core import clock
 from iftyedits.core import reach as rc
 from iftyedits.core.analytics import (
     ANALYTICS_SCOPE,
@@ -343,4 +344,8 @@ class AnalyticsService:
 
 def build_analytics_service(settings: Settings, conn: sqlite3.Connection) -> AnalyticsService:
     """The service wired to the saved YouTube connection."""
-    return AnalyticsService(build_youtube_service(settings, conn), AnalyticsRepository(conn))
+    return AnalyticsService(
+        build_youtube_service(settings, conn),
+        AnalyticsRepository(conn),
+        today=lambda: clock.local_today(datetime.now(UTC), settings.timezone),
+    )

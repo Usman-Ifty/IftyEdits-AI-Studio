@@ -934,3 +934,128 @@ def test_finished_upload_reports_the_whole_file_as_sent(
     svc.approve(record.id, yt.APPROVAL_TEXT)
     finished = svc.run_upload(record.id)
     assert finished.bytes_sent == int(finished.details["file_size"])
+
+
+def _approved_upload(
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    ready: PublishingService,
+    project: ShortProject,
+    google: Google,
+    tmp_path: Path,
+) -> YouTubeUploadService:
+    svc = make_service(settings, db_conn, ready, google, tmp_path)
+    record = svc.prepare(project.id).record
+    assert record
+    svc.approve(record.id, yt.APPROVAL_TEXT)
+    return svc
+
+
+def _stored_upload_id(svc: YouTubeUploadService, project: ShortProject) -> int:
+    return svc.records(project.id)[0].id
+
+
+def test_upload_is_read_back_from_youtube_and_saved(
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    ready: PublishingService,
+    project: ShortProject,
+    google: Google,
+    tmp_path: Path,
+) -> None:
+    google.videos = [
+        {
+            "id": "VID_abc123",
+            "snippet": {"channelId": "UC123"},
+            "status": {"privacyStatus": "private", "uploadStatus": "uploaded"},
+            "processingDetails": {"processingStatus": "processing"},
+        }
+    ]
+    svc = _approved_upload(settings, db_conn, ready, project, google, tmp_path)
+    finished = svc.run_upload(_stored_upload_id(svc, project))
+    assert finished.verification is not None
+    assert finished.verification["ok"] is True
+    assert finished.verification["visibility"] == "private"
+    assert finished.verification["processing_status"] == "processing"
+    again = svc.repo.get(finished.id)
+    assert again is not None and again.verification == finished.verification
+
+
+def test_visibility_that_differs_from_the_approval_is_flagged(
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    ready: PublishingService,
+    project: ShortProject,
+    google: Google,
+    tmp_path: Path,
+) -> None:
+    google.videos = [
+        {
+            "id": "VID_abc123",
+            "snippet": {"channelId": "UC123"},
+            "status": {"privacyStatus": "public", "uploadStatus": "uploaded"},
+        }
+    ]
+    svc = _approved_upload(settings, db_conn, ready, project, google, tmp_path)
+    finished = svc.run_upload(_stored_upload_id(svc, project))
+    assert finished.status == yt.UPLOADED
+    assert finished.verification is not None and finished.verification["ok"] is False
+    assert "approved private" in " ".join(finished.verification["problems"])
+
+
+def test_a_video_youtube_does_not_return_is_not_reported_as_verified(
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    ready: PublishingService,
+    project: ShortProject,
+    google: Google,
+    tmp_path: Path,
+) -> None:
+    google.videos = []
+    svc = _approved_upload(settings, db_conn, ready, project, google, tmp_path)
+    finished = svc.run_upload(_stored_upload_id(svc, project))
+    assert finished.verification is not None
+    assert finished.verification["found"] is False and finished.verification["ok"] is False
+
+
+@pytest.mark.parametrize(
+    ("status", "channel", "expected"),
+    [
+        (
+            {
+                "privacyStatus": "private",
+                "uploadStatus": "rejected",
+                "rejectionReason": "duplicate",
+            },
+            "UC123",
+            "rejected (duplicate)",
+        ),
+        ({"privacyStatus": "private", "uploadStatus": "uploaded"}, "UCother", "not the approved"),
+    ],
+)
+def test_check_names_rejection_and_wrong_channel(
+    status: dict[str, object], channel: str, expected: str
+) -> None:
+    check = yt.check_uploaded_video(
+        {"snippet": {"channelId": channel}, "status": status}, details(visibility="private")
+    )
+    assert not check.ok and expected in " ".join(check.problems)
+
+
+def test_private_only_mode_refuses_a_public_upload(
+    settings: Settings,
+    db_conn: sqlite3.Connection,
+    ready: PublishingService,
+    project: ShortProject,
+    google: Google,
+    tmp_path: Path,
+) -> None:
+    ready.set_setting(project.id, "visibility", "public")
+    assert ready.confirm_ready(project.id).status == rd.READY
+    locked = settings.model_copy(update={"youtube_private_only": True})
+    svc = make_service(locked, db_conn, ready, google, tmp_path)
+    record = svc.prepare(project.id).record
+    assert record
+    with pytest.raises(UploadNotApprovedError, match="Private-only mode"):
+        svc.approve(record.id, yt.APPROVAL_TEXT)
+    assert google.count("POST", "/upload") == 0

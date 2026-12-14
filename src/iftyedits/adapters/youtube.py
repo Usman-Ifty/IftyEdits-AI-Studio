@@ -417,6 +417,14 @@ class YouTubeClient:
         )
         return self._get_json(f"{self._api}/videos?{query}")
 
+    def video_record(self, video_id: str) -> dict[str, Any] | None:
+        """``videos.list`` entry with snippet, status and processing details, or ``None``."""
+        query = urllib.parse.urlencode({"part": "snippet,status,processingDetails", "id": video_id})
+        items = self._get_json(f"{self._api}/videos?{query}").get("items")
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            return items[0]
+        return None
+
     def analytics_report(
         self, video_ids: Sequence[str], start_date: str, end_date: str, metrics: Sequence[str]
     ) -> dict[str, Any]:

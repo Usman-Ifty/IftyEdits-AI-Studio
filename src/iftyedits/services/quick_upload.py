@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+from iftyedits.core import clock
 from iftyedits.core import metadata as md
 from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
@@ -34,6 +35,7 @@ from iftyedits.services.youtube_upload import (
     sha256_file,
     thumbnail_fields,
 )
+from iftyedits.storage.daily import QualityRepository
 
 CONFIRMATION = (
     "By pressing Approve and upload you confirm that you watched this video, checked its words, "
@@ -43,7 +45,7 @@ CONFIRMATION = (
 """Shown beside the button. Pressing it stands for every item in ``readiness.USER_CHECKS``."""
 
 REVIEW_NOTE = "Approved on the Upload page. " + CONFIRMATION
-RIGHTS_PAGE = "on the Upload package page (switch on “Show all tools”, then open Clip Editor)"
+RIGHTS_PAGE = "on the Upload package page (open Clip Editor under Create)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +65,8 @@ class Choices:
     """Name of the thumbnail to set after the upload, or empty for none."""
     publish_at: str = ""
     """UTC stamp at which YouTube makes the private upload public, or empty."""
+    qc_confirmed: tuple[str, ...] = ()
+    """Keys of ``readiness.QC_CHECKS`` the owner ticked on screen."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +129,10 @@ class QuickUploadService:
         """The saved rights record and what in it stops an upload."""
         rights = self.publishing.rights(video_id)
         problems = rt.validate_rights(rights)
+        if expired := rt.expiry_problem(
+            rights, clock.local_today(self.youtube.now(), self.youtube.settings.timezone)
+        ):
+            problems.append(f"{expired} {RIGHTS_PAGE}")
         if rights.status == rt.RESTRICTED:
             problems.append(f"The source is marked restricted or not cleared {RIGHTS_PAGE}.")
         if not rights.source_identified:
@@ -159,6 +167,11 @@ class QuickUploadService:
         problems: list[str] = []
         if not current:
             problems.append("The clip changed after the last export. Export it again.")
+        if (unchecked := QualityRepository(self.publishing.conn).missing(render.id)) and file_ok:
+            problems.append(
+                "Run the audio and picture checks on this export first "
+                f"(not done yet: {', '.join(unchecked)})."
+            )
         if channel is None:
             problems.append("The destination YouTube channel is not known yet.")
         elif wrong := self.youtube.channel_problem(*channel):
@@ -227,6 +240,11 @@ class QuickUploadService:
         plan = self.plan(project_id, choices, channel)
         if plan.problems:
             raise PublishError("Not ready: " + " ".join(plan.problems))
+        unticked = rd.missing_qc(choices.qc_confirmed)
+        if unticked:
+            raise PublishError(
+                "Tick every quality check before approving. Still open: " + "; ".join(unticked)
+            )
         if plan.details is None or plan.fingerprint != shown:
             raise UploadNotApprovedError(
                 "Something changed while you were approving. Check the details below and press "

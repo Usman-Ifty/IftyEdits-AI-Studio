@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from streamlit.testing.v1.element_tree import Button
 
 from iftyedits.adapters.youtube import TokenStore
 from iftyedits.config import Settings
+from iftyedits.core import readiness as rd
 from iftyedits.core import rights as rt
 from iftyedits.core import youtube as yt
 from iftyedits.services.publishing import PublishingService
@@ -66,8 +68,19 @@ def named_source(seeded: int, settings: Settings) -> None:
             rt.Rights(source_title="Show", creator="someone"),
             confirmed=False,
         )
+        _save_checks(conn, seeded)
     finally:
         conn.close()
+
+
+def _save_checks(conn: sqlite3.Connection, project_id: int) -> None:
+    from iftyedits.storage.daily import QualityRepository
+    from iftyedits.storage.shorts import KIND_EXPORT, ShortRepository
+
+    render = ShortRepository(conn).list_renders(project_id, KIND_EXPORT)[0]
+    quality = QualityRepository(conn)
+    quality.save(render.id, "audio", True, {})
+    quality.save(render.id, "picture", True, {})
 
 
 def _approve(app: AppTest) -> object:
@@ -86,6 +99,13 @@ def _answer(app: AppTest) -> None:
     next(r for r in app.radio if r.label == "Is this video made for kids?").set_value(
         "not_for_kids"
     ).run()
+    _tick_quality_checks(app)
+
+
+def _tick_quality_checks(app: AppTest) -> None:
+    for label in rd.QC_CHECKS.values():
+        next(c for c in app.checkbox if c.label == label).check()
+    app.run()
 
 
 def test_empty_state_without_exports(app_env: None) -> None:
@@ -108,7 +128,8 @@ def test_only_what_youtube_asks_and_the_audience_is_left_to_the_owner(
     assert not app.exception
     assert next(r for r in app.radio if r.label.startswith("Is this video")).value is None
     assert next(r for r in app.radio if r.label == "Visibility").value == "private"
-    assert not app.checkbox
+    assert [c.label for c in app.checkbox] == list(rd.QC_CHECKS.values())
+    assert not any(c.value for c in app.checkbox)  # nothing is ticked for the owner
     assert not any(b.label == "May you use this video?" for b in app.selectbox)
     assert any(m.value == CONFIRMATION for m in app.markdown)
     assert any("Permission unknown" in c.value for c in app.caption)
@@ -340,3 +361,53 @@ def test_tiktok_names_the_account_to_post_to(seeded: int, monkeypatch: pytest.Mo
     monkeypatch.setenv("IFTYEDITS_TIKTOK_HANDLE", "@some.name")
     app = _tiktok(_page("upload.py").run())
     assert any("https://www.tiktok.com/@some.name" in m.value for m in app.markdown)
+
+
+def test_approve_stays_off_until_every_quality_check_is_ticked(
+    seeded: int, signed_in: Google, settings: Settings, named_source: None
+) -> None:
+    app = _page("upload.py").run()
+    next(r for r in app.radio if r.label == "Is this video made for kids?").set_value(
+        "not_for_kids"
+    ).run()
+    assert _approve(app).disabled  # type: ignore[attr-defined]
+    labels = list(rd.QC_CHECKS.values())
+    for label in labels[:-1]:
+        next(c for c in app.checkbox if c.label == label).check()
+    app.run()
+    assert _approve(app).disabled  # type: ignore[attr-defined]
+    next(c for c in app.checkbox if c.label == labels[-1]).check().run()
+    assert not _approve(app).disabled  # type: ignore[attr-defined]
+
+
+def test_upload_page_shows_and_saves_the_same_checks_as_the_daily_queue(
+    seeded: int, signed_in: Google, settings: Settings
+) -> None:
+    from iftyedits.storage.daily import QualityRepository
+    from iftyedits.storage.shorts import KIND_EXPORT, ShortRepository
+
+    conn = open_database(settings.db_path)
+    try:
+        render_id = ShortRepository(conn).list_renders(seeded, KIND_EXPORT)[0].id
+        app: AppTest = _page("upload.py").run()
+        assert not app.exception
+        assert any("has not been checked yet" in c.value for c in app.caption)
+        # A result saved elsewhere (the Daily page, or before a restart) shows up here.
+        QualityRepository(conn).save(
+            render_id,
+            "audio",
+            False,
+            {
+                "has_audio": True,
+                "mean_db": -40.0,
+                "peak_db": -3.0,
+                "silence_s": 6.0,
+                "leading_silence_s": 1.5,
+                "duration_s": 10.0,
+                "problems": ["Very quiet: shared result."],
+            },
+        )
+    finally:
+        conn.close()
+    app = _page("upload.py").run()
+    assert any("Very quiet: shared result." in w.value for w in app.warning)

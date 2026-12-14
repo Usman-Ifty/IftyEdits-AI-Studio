@@ -57,3 +57,36 @@ def topic_bars(topics: Sequence[rs.Topic]) -> dict[str, list[Any]]:
     """The most shared words."""
     top = topics[:CHART_ROWS]
     return {"Word": [t.word for t in top], "Videos": [t.videos for t in top]}
+
+
+def audience_rows(videos: Sequence[rs.Found], now: datetime) -> list[dict[str, Any]]:
+    """Per-video table with audience, freshness, relative speed and rights."""
+    rel = rs.momentum(videos, now)
+    rows = []
+    for v in sorted(videos, key=lambda x: -rel.get(x.video_id, 0.0)):
+        age = rs.age_days(v, now)
+        speed = rel.get(v.video_id)
+        rows.append(
+            {
+                "Title": v.title,
+                "Audience (from wording)": rs.audience(v),
+                "Age (days)": None if age is None else round(age, 1),
+                "Speed vs typical result": None if speed is None else round(speed, 2),
+                "Rights": rs.rights_label(v),
+                "Link": _watch(v.video_id),
+            }
+        )
+    return rows
+
+
+def gap_rows(found: Sequence[rs.Gap]) -> list[dict[str, Any]]:
+    """Content-gap table."""
+    return [
+        {
+            "Topic word": g.word,
+            "Videos": g.videos,
+            "Channels covering it": g.channels,
+            "Typical speed vs results": g.median_momentum,
+        }
+        for g in found
+    ]
